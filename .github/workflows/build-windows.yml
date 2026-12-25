@@ -2,6 +2,8 @@ name: Build OpenNDE Studio (Windows x64)
 
 on:
   workflow_dispatch:
+  release:
+    types: [published]
   push:
     branches:
       - main
@@ -10,6 +12,9 @@ on:
       - "opennde_studio/**"
       - "schemas/**"
       - ".github/workflows/build-windows.yml"
+
+permissions:
+  contents: write
 
 jobs:
   test-and-package-windows:
@@ -41,10 +46,36 @@ jobs:
         working-directory: opennde_studio
         run: iscc installer\opennde_studio.iss
 
+      - name: Package portable ZIP & SHA256 checksums
+        working-directory: opennde_studio
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist_release | Out-Null
+          Copy-Item dist_installer\*.exe dist_release\
+          $version = if ($env:RELEASE_TAG) { $env:RELEASE_TAG } else { "v1.0.0" }
+          $zipPath = "dist_release\OpenNDE_Studio_${version}_Windows_x64_Portable.zip"
+          Compress-Archive -Path "dist\OpenNDE_Studio\*" -DestinationPath $zipPath -Force
+          Get-FileHash dist_release\* -Algorithm SHA256 | ForEach-Object {
+            "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)"
+          } | Set-Content -Path dist_release\SHA256SUMS.txt -Encoding UTF8
+          Get-ChildItem dist_release\
+
       - name: Upload Windows Installer & Portable Bundle
         uses: actions/upload-artifact@v4
         with:
           name: OpenNDE_Studio_Windows_x64
-          path: |
-            opennde_studio/dist_installer/*.exe
-            opennde_studio/dist/OpenNDE_Studio/
+          path: opennde_studio/dist_release/
+
+      - name: Attach installer assets to GitHub Release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        shell: pwsh
+        run: |
+          $files = (Get-ChildItem -File opennde_studio/dist_release).FullName
+          Write-Host "Uploading release assets for $($env:RELEASE_TAG):"
+          $files | ForEach-Object { Write-Host " - $_" }
+          gh release upload $env:RELEASE_TAG $files --repo $env:GITHUB_REPOSITORY --clobber
