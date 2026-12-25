@@ -10,7 +10,8 @@ from opennde_studio.dsp import (
     CScanResult,
     OmniPcReadout,
     SScanReconstructor,
-    compute_bscan_scaled,
+    composite_bscan_results,
+    compute_bscan_result,
     compute_cscan_chunked,
     compute_cscan_index_bounds,
     compute_gate_readout,
@@ -48,6 +49,7 @@ class AnalysisWorkspace(QWidget):
         self._v_idx = 0
         self._cscan_sec_idx = 0
         self._merged_bscan = True
+        self._bscan_y_axis_kind = "depth_mm"
         self._corrected_cscan = False
         self._corrected_v_cursor_mm: float | None = None
         self._palette_name = "OmniScan Classic (White BG)"
@@ -208,15 +210,27 @@ class AnalysisWorkspace(QWidget):
         v_lo, v_hi, w_lo, w_hi = bounds
         sync_w0 = max(0.0, w_lo)
         sync_w1 = max(sync_w0 + 0.5, w_hi)
+        scale = self._bscan_to_depth_factor()
         self._syncing_zoom = True
         try:
             self.sscan_view.plot.setXRange(v_lo, v_hi, padding=0.02)
             self.sscan_view.plot.setYRange(sync_w0, sync_w1, padding=0.02)
             self._last_sscan_target_range = self._snapshot_sscan_target_range()
-            self.bscan_view.plot.setYRange(sync_w0, sync_w1, padding=0.02)
+            self.bscan_view.plot.setYRange(sync_w0 / scale, sync_w1 / scale, padding=0.02)
             self.ascan_view.plot.setYRange(sync_w0, sync_w1, padding=0.02)
         finally:
             self._syncing_zoom = False
+
+    def _bscan_to_depth_factor(self) -> float:
+        """Conversion factor mapping B-Scan Y coordinates to active-beam TrueDepth W (mm)."""
+        if self._bscan_y_axis_kind != "sound_path_mm":
+            return 1.0
+        ds = self._group.primary_ascan_dataset if self._group else None
+        if ds is None or ds.beam_dimension is None or not ds.beam_dimension.beams:
+            return 1.0
+        beams = ds.beam_dimension.beams
+        b = beams[int(np.clip(self._beam_idx, 0, len(beams) - 1))]
+        return max(abs(float(np.cos(np.deg2rad(b.refracted_angle)))), 0.05)
 
     def _on_bscan_x_zoomed(self, _vb, x_range: tuple[float, float]) -> None:
         if self._syncing_zoom:
@@ -236,10 +250,12 @@ class AnalysisWorkspace(QWidget):
         y0, y1 = float(min(y_range)), float(max(y_range))
         if y1 - y0 <= 1e-6:
             return
+        scale = self._bscan_to_depth_factor()
+        w0, w1 = y0 * scale, y1 * scale
         self._syncing_zoom = True
         try:
-            self.ascan_view.plot.setYRange(y0, y1, padding=0.0)
-            self.sscan_view.plot.setYRange(y0, y1, padding=0.0)
+            self.ascan_view.plot.setYRange(w0, w1, padding=0.0)
+            self.sscan_view.plot.setYRange(w0, w1, padding=0.0)
             self._last_sscan_target_range = self._snapshot_sscan_target_range()
             self._sync_cscan_y_from_sscan_view()
         finally:
@@ -272,9 +288,10 @@ class AnalysisWorkspace(QWidget):
         # Clamp synced B-Scan & A-Scan depth to physical >= 0 mm (avoid negative air padding from 1:1 aspect lock)
         sync_y0 = max(0.0, y0)
         sync_y1 = max(sync_y0 + 0.5, y1)
+        scale = self._bscan_to_depth_factor()
         self._syncing_zoom = True
         try:
-            self.bscan_view.plot.setYRange(sync_y0, sync_y1, padding=0.0)
+            self.bscan_view.plot.setYRange(sync_y0 / scale, sync_y1 / scale, padding=0.0)
             self.ascan_view.plot.setYRange(sync_y0, sync_y1, padding=0.0)
             self._sync_cscan_y_from_sscan_view()
         finally:
@@ -286,9 +303,10 @@ class AnalysisWorkspace(QWidget):
         y0, y1 = float(min(y_range)), float(max(y_range))
         if y1 - y0 <= 1e-6:
             return
+        scale = self._bscan_to_depth_factor()
         self._syncing_zoom = True
         try:
-            self.bscan_view.plot.setYRange(y0, y1, padding=0.0)
+            self.bscan_view.plot.setYRange(y0 / scale, y1 / scale, padding=0.0)
             self.sscan_view.plot.setYRange(y0, y1, padding=0.0)
             self._last_sscan_target_range = self._snapshot_sscan_target_range()
             self._sync_cscan_y_from_sscan_view()
@@ -445,8 +463,17 @@ class AnalysisWorkspace(QWidget):
         self.sscan_view.set_video_smooth(enabled)
 
     def set_merged_bscan(self, merged: bool) -> None:
-        self._merged_bscan = merged
-        self._refresh_bscan(reset_range=False)
+        self._merged_bscan = bool(merged)
+        if self._reader is None or self._group is None:
+            return
+        cur_x = self.bscan_view.plot.viewRange()[0]
+        self._syncing_zoom = True
+        try:
+            self._refresh_bscan(reset_range=True)
+            if cur_x[1] > cur_x[0]:
+                self.bscan_view.plot.setXRange(float(cur_x[0]), float(cur_x[1]), padding=0.0)
+        finally:
+            self._syncing_zoom = False
 
     def set_corrected_cscan(self, corrected: bool) -> None:
         """Switch C-Scan between Uncorrected (Angle / VPA) and Volume-Corrected (Index Axis V mm)."""
@@ -778,7 +805,8 @@ class AnalysisWorkspace(QWidget):
         if self._reader is None or self._group is None or self._group.primary_ascan_dataset is None:
             return
         ds = self._group.primary_ascan_dataset
-        bscan, s_mm, d_mm = compute_bscan_scaled(
+        is_bipolar = ds.data_value.unit_min < 0.0
+        res = compute_bscan_result(
             self._reader,
             self._group,
             beam_index=self._beam_idx,
@@ -786,28 +814,33 @@ class AnalysisWorkspace(QWidget):
             merged=self._merged_bscan,
         )
         if len(self._dual_groups) >= 2 and self._merged_bscan:
+            results = [res]
             for other_g in self._dual_groups[1:]:
                 if other_g.primary_ascan_dataset is not None:
-                    b2, _, _ = compute_bscan_scaled(
-                        self._reader, other_g, beam_index=self._beam_idx, v_index=self._v_idx, merged=True
+                    results.append(
+                        compute_bscan_result(
+                            self._reader, other_g, beam_index=self._beam_idx, v_index=self._v_idx, merged=True
+                        )
                     )
-                    if b2.shape == bscan.shape:
-                        bscan = np.fmax(bscan, b2)
+            res = composite_bscan_results(results, is_bipolar=is_bipolar)
 
+        self._bscan_y_axis_kind = res.y_axis_kind
         ang = (
-            ds.beam_dimension.beams[self._beam_idx].refracted_angle
+            ds.beam_dimension.beams[int(np.clip(self._beam_idx, 0, len(ds.beam_dimension.beams) - 1))].refracted_angle
             if ds.beam_dimension and ds.beam_dimension.beams
             else 0.0
         )
         grp_lbl = "Dual-Sided Combined" if len(self._dual_groups) >= 2 else self._group.name
         self.bscan_view.set_bscan_data(
-            bscan,
-            s_mm,
-            d_mm,
+            res.data,
+            res.scan_mm,
+            res.y_mm,
             group_name=grp_lbl,
             merged=self._merged_bscan,
             angle_deg=ang,
-            is_bipolar=ds.data_value.unit_min < 0.0,
+            y_axis_kind=res.y_axis_kind,
+            us_per_mm=res.us_per_mm,
+            is_bipolar=is_bipolar,
             palette_name=self._palette_name,
             reset_range=reset_range,
         )

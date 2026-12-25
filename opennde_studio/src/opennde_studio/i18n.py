@@ -140,6 +140,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     # --- Analysis Views Axes & Headers ---
     "axis.scan_mm": {"vi": "Vị trí quét (mm)", "en": "Scan Position (mm)"},
     "axis.depth_mm": {"vi": "Độ sâu (mm)", "en": "Depth (mm)"},
+    "axis.sound_path_mm": {"vi": "Đường âm PA (mm)", "en": "Sound Path (mm)"},
     "axis.depth_w_mm": {"vi": "Độ sâu W (mm)", "en": "Depth W (mm)"},
     "axis.time_us": {"vi": "Thời gian (µs)", "en": "Time (µs)"},
     "axis.amp_pct": {"vi": "Biên độ (%)", "en": "Amplitude (%)"},
@@ -162,6 +163,7 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "view.ascan_default": {"vi": "A-SCAN (Dạng sóng đứng)", "en": "A-SCAN (Vertical Waveform)"},
     "view.cscan_info": {"vi": "Chiều dài: {length:.1f} mm  |  Mất tín hiệu: {dropouts}", "en": "Length: {length:.1f} mm  |  Drop-outs: {dropouts}"},
     "view.bscan_merged": {"vi": "Merged B-Scan (TrueDepth)", "en": "Merged B-Scan (TrueDepth)"},
+    "view.bscan_merged_sp": {"vi": "Merged B-Scan (Đường âm PA)", "en": "Merged B-Scan (Sound Path)"},
     "view.bscan_single": {"vi": "Tia đơn {angle:.1f}°", "en": "Single Beam {angle:.1f}°"},
     "view.bscan_range": {"vi": "Khoảng quét: {s0:.0f}–{s1:.0f} mm", "en": "Range: {s0:.0f}–{s1:.0f} mm"},
     "view.ascan_scan": {"vi": "Quét: {scan:.1f} mm{note}", "en": "Scan: {scan:.1f} mm{note}"},

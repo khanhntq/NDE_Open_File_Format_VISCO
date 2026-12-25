@@ -43,14 +43,18 @@ cd opennde_studio
 pytest -v
 ```
 
-## Đóng gói bộ cài đặt Windows `.exe`
+## Đóng gói & Ký số bộ cài đặt Windows `.exe`
 
 ```powershell
 cd opennde_studio
 pyinstaller --clean --noconfirm build_windows.spec
 # Tạo bộ cài đặt OpenNDE_Studio_Setup_v1.4.0_x64.exe bằng Inno Setup:
 iscc installer\opennde_studio.iss
+# (Tùy chọn) Ký số Authenticode cục bộ bằng USB Token phần cứng & kiểm tra RFC 3161:
+.\scripts\sign_windows.ps1
 ```
+
+Xem chi tiết quy trình ký số CI (SignPath Foundation, SSL.com eSigner, Azure Key Vault HSM) và xác thực SLSA Build Provenance tại [**Chính sách Ký số (`CODE_SIGNING.md`)**](../CODE_SIGNING.md).
 
 ## Giới thiệu về VISCO ([visco.com.vn](https://visco.com.vn))
 

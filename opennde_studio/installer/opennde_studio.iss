@@ -2,7 +2,9 @@
 ; Requires running PyInstaller first so dist\OpenNDE_Studio\ exists.
 
 #define MyAppName "OpenNDE Studio"
-#define MyAppVersion "1.4.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.4.0"
+#endif
 #define MyAppPublisher "Vietnam Inspection Solutions Co., Ltd. (VISCO)"
 #define MyAppURL "https://visco.com.vn"
 #define MyAppSupportURL "https://visco.com.vn/contact/"
@@ -13,15 +15,24 @@
 AppId={{8E92D6F4-4B73-4F2A-A39C-94E5C0F44001}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppSupportURL}
 AppUpdatesURL={#MyAppUpdatesURL}
+VersionInfoVersion={#MyAppVersion}.0
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoProductName={#MyAppName}
+VersionInfoProductVersion={#MyAppVersion}.0
+VersionInfoDescription={#MyAppName} Setup
+VersionInfoCopyright=Copyright (c) 2025 Evident; Copyright (c) 2026 VISCO (MIT License)
 DefaultDirName={autopf}\VISCO\{#MyAppName}
 DefaultGroupName={#MyAppName}
 LicenseFile=..\LICENSE
 InfoAfterFile=..\NOTICE
 AllowNoIcons=yes
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist_installer
@@ -30,6 +41,12 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 ChangesAssociations=yes
+#ifdef SIGNTOOL
+SignTool=signtool
+SignedUninstaller=yes
+SignToolRetryCount=3
+SignToolRetryDelay=2000
+#endif
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

@@ -11,10 +11,82 @@ Build on Windows:
     pyinstaller --clean --noconfirm build_windows.spec
 """
 
+import re
+import sys
 from pathlib import Path
 
 ROOT = Path(SPECPATH)
 SRC = ROOT / "src" / "opennde_studio"
+
+
+def _read_app_version() -> str:
+    init_text = (SRC / "__init__.py").read_text(encoding="utf-8")
+    m = re.search(r'__version__\s*=\s*"([^"]+)"', init_text)
+    return m.group(1) if m else "1.4.0"
+
+
+def _build_win32_version_info(version_str: str):
+    """Build Windows PE VSVersionInfo metadata synced from __version__ (consistent with Inno Setup)."""
+    if sys.platform != "win32":
+        return None
+    from PyInstaller.utils.win32.versioninfo import (
+        FixedFileInfo,
+        StringFileInfo,
+        StringStruct,
+        StringTable,
+        VarFileInfo,
+        VarStruct,
+        VSVersionInfo,
+    )
+
+    parts = [int(p) for p in re.findall(r"\d+", version_str)[:4]]
+    while len(parts) < 4:
+        parts.append(0)
+    ver_tuple = tuple(parts[:4])
+    ver_4 = ".".join(str(x) for x in ver_tuple)
+
+    return VSVersionInfo(
+        ffi=FixedFileInfo(
+            filevers=ver_tuple,
+            prodvers=ver_tuple,
+            mask=0x3F,
+            flags=0x0,
+            OS=0x40004,  # VOS_NT_WINDOWS32
+            fileType=0x1,  # VFT_APP
+            subtype=0x0,
+            date=(0, 0),
+        ),
+        kids=[
+            StringFileInfo(
+                [
+                    StringTable(
+                        "040904B0",
+                        [
+                            StringStruct("CompanyName", "Vietnam Inspection Solutions Co., Ltd. (VISCO)"),
+                            StringStruct(
+                                "FileDescription",
+                                "OpenNDE Studio — NDE Open File Format Inspection & Weld Merge",
+                            ),
+                            StringStruct("FileVersion", ver_4),
+                            StringStruct("InternalName", "OpenNDE_Studio"),
+                            StringStruct(
+                                "LegalCopyright",
+                                "Copyright (c) 2025 Evident; Copyright (c) 2026 VISCO (MIT License)",
+                            ),
+                            StringStruct("OriginalFilename", "OpenNDE_Studio.exe"),
+                            StringStruct("ProductName", "OpenNDE Studio"),
+                            StringStruct("ProductVersion", ver_4),
+                        ],
+                    )
+                ]
+            ),
+            VarFileInfo([VarStruct("Translation", [1033, 1200])]),
+        ],
+    )
+
+
+APP_VERSION = _read_app_version()
+WIN_VERSION_INFO = _build_win32_version_info(APP_VERSION)
 
 a = Analysis(
     [str(SRC / "main.py")],
@@ -49,6 +121,7 @@ a = Analysis(
 
 pyz = PYZ(a.pure)
 
+# NOTE: upx=False is mandatory for Windows SmartScreen / Defender reputation and valid Authenticode signing.
 exe = EXE(
     pyz,
     a.scripts,
@@ -58,11 +131,12 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch="x86_64",
+    version=WIN_VERSION_INFO,
 )
 
 coll = COLLECT(
@@ -70,7 +144,7 @@ coll = COLLECT(
     a.binaries,
     a.datas,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     name="OpenNDE_Studio",
 )
