@@ -38,6 +38,7 @@ class AnalysisWorkspace(QWidget):
         self._dual_groups: list[GroupInfo] = []  # Non-empty when Dual-Sided Combined mode is active
         self._reconstructors: list[SScanReconstructor] = []
         self._cscan: CScanResult | None = None
+        self._cscan_source_group_idx: np.ndarray | None = None
 
         self._scan_idx = 0
         self._beam_idx = 0
@@ -47,6 +48,8 @@ class AnalysisWorkspace(QWidget):
         self._gate_a_start_s = 8.0e-6
         self._gate_a_len_s = 20.0e-6
         self._gate_a_thresh = 20.0
+        self._native_gate_a: GateInfo | None = None
+        self._gate_a_custom = False
 
         self._build_ui()
 
@@ -144,6 +147,7 @@ class AnalysisWorkspace(QWidget):
         self.cscan_view.set_display_mode(mode)
 
     def set_gate_a(self, start_us: float, length_us: float, threshold_pct: float) -> None:
+        self._gate_a_custom = True
         self._gate_a_start_s = start_us * 1e-6
         self._gate_a_len_s = length_us * 1e-6
         self._gate_a_thresh = threshold_pct
@@ -258,14 +262,28 @@ class AnalysisWorkspace(QWidget):
     def _init_gate_from_group(self, group: GroupInfo) -> None:
         ds = group.primary_ascan_dataset
         us_dim = ds.ultrasound_dimension if ds else None
+        beams = ds.beam_dimension.beams if (ds and ds.beam_dimension) else []
+        mid_beam = len(beams) // 2 if beams else 0
+        beam_t0 = beams[mid_beam].ultrasound_offset if beams else 0.0
+        t0_mid = (us_dim.offset if us_dim is not None else 0.0) + beam_t0
+        full_len = (us_dim.quantity * us_dim.resolution) if us_dim is not None else 20.0e-6
+
+        self._gate_a_custom = False
         if group.gates:
             g0 = group.gates[0]
-            self._gate_a_start_s = g0.start
-            self._gate_a_len_s = g0.length
+            self._native_gate_a = g0
+            g_start = g0.start_for_beam(mid_beam)
+            g_len = g0.length_for_beam(mid_beam)
+            if g_len <= 0.0:
+                g_start = t0_mid
+                g_len = full_len
+            self._gate_a_start_s = g_start
+            self._gate_a_len_s = g_len
             self._gate_a_thresh = g0.threshold
-        elif us_dim is not None:
-            self._gate_a_start_s = us_dim.offset
-            self._gate_a_len_s = us_dim.quantity * us_dim.resolution
+        else:
+            self._native_gate_a = None
+            self._gate_a_start_s = t0_mid
+            self._gate_a_len_s = full_len
             self._gate_a_thresh = 20.0
 
     def _pick_initial_cursor(self) -> None:
@@ -284,6 +302,8 @@ class AnalysisWorkspace(QWidget):
             self._beam_idx = (len(ds.beam_dimension.beams) // 2) if ds.beam_dimension else 0
 
     def _active_gate_a(self) -> GateInfo:
+        if not self._gate_a_custom and self._native_gate_a is not None:
+            return self._native_gate_a
         is_bipolar = (
             self._group is not None
             and self._group.primary_ascan_dataset is not None
@@ -303,6 +323,8 @@ class AnalysisWorkspace(QWidget):
         if self._reader is None or self._group is None:
             return
         gate_a = self._active_gate_a()
+        custom_start = self._gate_a_start_s if self._gate_a_custom else None
+        custom_len = self._gate_a_len_s if self._gate_a_custom else None
         if len(self._dual_groups) >= 2:
             # Composite dual-sided C-Scan (max peak across both opposite-skew sides so ALL flaws show!)
             results = [
@@ -310,8 +332,8 @@ class AnalysisWorkspace(QWidget):
                     self._reader,
                     g,
                     gate=gate_a,
-                    gate_start_s=self._gate_a_start_s,
-                    gate_length_s=self._gate_a_len_s,
+                    gate_start_s=custom_start,
+                    gate_length_s=custom_len,
                     v_index=self._v_idx,
                 )
                 for g in self._dual_groups
@@ -320,12 +342,15 @@ class AnalysisWorkspace(QWidget):
             comp_amp = base.peak_amp_pct.copy()
             comp_tof = base.peak_tof_us.copy()
             comp_mask = base.has_data_mask.copy()
-            for r_other in results[1:]:
+            src_idx = np.zeros(comp_amp.shape, dtype=np.int32)
+            for g_i, r_other in enumerate(results[1:], start=1):
                 if r_other.peak_amp_pct.shape == comp_amp.shape:
                     take = np.nan_to_num(r_other.peak_amp_pct, nan=-1.0) > np.nan_to_num(comp_amp, nan=-1.0)
                     comp_amp = np.where(take, r_other.peak_amp_pct, comp_amp)
                     comp_tof = np.where(take, r_other.peak_tof_us, comp_tof)
+                    src_idx = np.where(take, g_i, src_idx)
                     comp_mask |= r_other.has_data_mask
+            self._cscan_source_group_idx = src_idx
             self._cscan = CScanResult(
                 peak_amp_pct=comp_amp,
                 peak_tof_us=comp_tof,
@@ -336,17 +361,21 @@ class AnalysisWorkspace(QWidget):
             )
             title_grp = "Dual-Sided Combined (90° + 270°)"
         else:
+            self._cscan_source_group_idx = None
             self._cscan = compute_cscan_chunked(
                 self._reader,
                 self._group,
                 gate=gate_a,
-                gate_start_s=self._gate_a_start_s,
-                gate_length_s=self._gate_a_len_s,
+                gate_start_s=custom_start,
+                gate_length_s=custom_len,
                 v_index=self._v_idx,
             )
             title_grp = self._group.name
 
-        gate_desc = f"Gate A [{self._gate_a_start_s * 1e6:.1f}–{(self._gate_a_start_s + self._gate_a_len_s) * 1e6:.1f} µs]"
+        if not self._gate_a_custom and gate_a.starts:
+            gate_desc = f"Gate A ({gate_a.geometry}, per-beam)"
+        else:
+            gate_desc = f"Gate A [{self._gate_a_start_s * 1e6:.1f}–{(self._gate_a_start_s + self._gate_a_len_s) * 1e6:.1f} µs]"
         self.cscan_view.set_cscan(self._cscan, group_name=title_grp, gate_desc=gate_desc)
 
     def _refresh_bscan(self) -> None:
@@ -389,12 +418,11 @@ class AnalysisWorkspace(QWidget):
     def _refresh_slice_views(self) -> None:
         if self._reader is None or self._doc is None or self._group is None:
             return
-        ds = self._group.primary_ascan_dataset
-        if ds is None or ds.scan_dimension is None or ds.ultrasound_dimension is None:
+        ds0 = self._group.primary_ascan_dataset
+        if ds0 is None or ds0.scan_dimension is None or ds0.ultrasound_dimension is None:
             return
 
-        scan_dim = ds.scan_dimension
-        us_dim = ds.ultrasound_dimension
+        scan_dim = ds0.scan_dimension
         self._scan_idx = int(np.clip(self._scan_idx, 0, max(0, scan_dim.quantity - 1)))
         scan_mm = (scan_dim.offset + self._scan_idx * scan_dim.resolution) * 1000.0
 
@@ -412,8 +440,25 @@ class AnalysisWorkspace(QWidget):
                 b_indices.append(int(np.clip(self._beam_idx, 0, max(0, n_b - 1))))
             self.sscan_view.update_multi_sscan(imgs, b_indices)
         elif self._reconstructors:
-            raw_slice = self._reader.read_scan_slice(ds, self._scan_idx, self._v_idx)
+            raw_slice = self._reader.read_scan_slice(ds0, self._scan_idx, self._v_idx)
             self.sscan_view.update_sscan(self._reconstructors[0].reconstruct(raw_slice), self._beam_idx)
+
+        # In Dual-Sided Combined mode, display A-Scan & Readout from whichever side produced the C-Scan peak!
+        active_group = self._group
+        if (
+            len(self._dual_groups) >= 2
+            and self._cscan_source_group_idx is not None
+            and self._scan_idx < self._cscan_source_group_idx.shape[0]
+        ):
+            sec_i = int(np.clip(self._beam_idx, 0, self._cscan_source_group_idx.shape[1] - 1))
+            dom_idx = int(self._cscan_source_group_idx[self._scan_idx, sec_i])
+            if 0 <= dom_idx < len(self._dual_groups):
+                active_group = self._dual_groups[dom_idx]
+
+        ds = active_group.primary_ascan_dataset or ds0
+        us_dim = ds.ultrasound_dimension
+        if us_dim is None:
+            return
 
         raw_slice = self._reader.read_scan_slice(ds, self._scan_idx, self._v_idx)
         beam = None
@@ -425,11 +470,12 @@ class AnalysisWorkspace(QWidget):
             raw_1d = raw_slice.ravel()
 
         ascan_scaled = scale_values(raw_1d, ds.data_value)
-        time_us = (us_dim.offset + np.arange(us_dim.quantity, dtype=np.float64) * us_dim.resolution) * 1e6
+        t0_s = us_dim.offset + (beam.ultrasound_offset if beam else 0.0)
+        time_us = (t0_s + np.arange(us_dim.quantity, dtype=np.float64) * us_dim.resolution) * 1e6
 
         status_val: int | None = None
         status_dv = None
-        st_ds = self._group.ascan_status_dataset
+        st_ds = active_group.ascan_status_dataset
         if st_ds is not None and st_ds.path in self._reader.h5:
             st_slice = self._reader.read_status_slice(st_ds, self._scan_idx, self._v_idx)
             status_dv = st_ds.data_value
@@ -442,27 +488,39 @@ class AnalysisWorkspace(QWidget):
             self._doc.primary_specimen.thickness * 1000.0 if self._doc.primary_specimen else 25.0
         )
         gate_a = self._active_gate_a()
+        custom_start = self._gate_a_start_s if self._gate_a_custom else None
+        custom_len = self._gate_a_len_s if self._gate_a_custom else None
         ro: OmniPcReadout = compute_gate_readout(
             ascan_scaled,
             us_dim.offset,
             us_dim.resolution,
-            beam.velocity if beam else self._group.velocity,
+            beam.velocity if beam else active_group.velocity,
             scan_mm=scan_mm,
             index_mm=0.0,
             thickness_mm=thickness_mm,
             beam=beam,
             gate=gate_a,
-            gate_start_s=self._gate_a_start_s,
-            gate_length_s=self._gate_a_len_s,
+            gate_start_s=custom_start,
+            gate_length_s=custom_len,
             beam_idx=self._beam_idx,
             status_val=status_val,
             status_dv=status_dv,
         )
 
+        ga_start_s = self._gate_a_start_s if self._gate_a_custom else gate_a.start_for_beam(self._beam_idx)
+        ga_len_s = self._gate_a_len_s if self._gate_a_custom else gate_a.length_for_beam(self._beam_idx)
+        if ga_len_s <= 0.0:
+            ga_start_s = t0_s
+            ga_len_s = us_dim.quantity * us_dim.resolution
+        gate_a_tuple = (ga_start_s * 1e6, ga_len_s * 1e6, gate_a.threshold)
+
         gate_b_tuple = None
-        if len(self._group.gates) >= 2:
-            gb = self._group.gates[1]
-            gate_b_tuple = (gb.start * 1e6, gb.length * 1e6, gb.threshold)
+        if len(active_group.gates) >= 2:
+            gb = active_group.gates[1]
+            gb_start = gb.start_for_beam(self._beam_idx)
+            gb_len = gb.length_for_beam(self._beam_idx)
+            if gb_len > 0.0:
+                gate_b_tuple = (gb_start * 1e6, gb_len * 1e6, gb.threshold)
 
         peak_pt = (
             (float(time_us[ro.peak_sample_idx]), float(ascan_scaled[ro.peak_sample_idx]))
@@ -472,10 +530,10 @@ class AnalysisWorkspace(QWidget):
         self.ascan_view.update_waveform(
             time_us,
             ascan_scaled,
-            group_name=self._group.name,
+            group_name=active_group.name,
             angle_deg=ro.angle_deg,
             scan_mm=scan_mm,
-            gate_a=(self._gate_a_start_s * 1e6, self._gate_a_len_s * 1e6, self._gate_a_thresh),
+            gate_a=gate_a_tuple,
             gate_b=gate_b_tuple,
             peak_pt=peak_pt,
             is_bipolar=ds.data_value.unit_min < 0.0,
@@ -490,9 +548,9 @@ class AnalysisWorkspace(QWidget):
         self.cscan_view.set_cursor(scan_mm, sec_val)
         self.bscan_view.set_scan_position_mm(scan_mm)
 
-        proc = self._group.primary_acquisition_process
+        proc = active_group.primary_acquisition_process
         self.readout_updated.emit(ro, proc.gain_db if proc else None)
-        mode_tag = "Dual-Sided Combined" if len(self._dual_groups) >= 2 else self._group.name
+        mode_tag = f"Dual-Sided ({active_group.name})" if len(self._dual_groups) >= 2 else active_group.name
         self.status_message.emit(
             f"Frame {self._scan_idx + 1}/{scan_dim.quantity}  |  Scan: {scan_mm:.1f} mm  |  "
             f"Gate A: {ro.amp_pct:.1f}% @ DA1={ro.da1_mm:.2f} mm  |  Active: {mode_tag}"

@@ -140,10 +140,10 @@ class SScanReconstructor:
         velocities_mm_s = np.array([b.velocity * 1000.0 for b in beams], dtype=np.float64)
         t_beam_off = np.array([b.ultrasound_offset for b in beams], dtype=np.float64)
 
-        t_min = self.us_offset_s
-        t_max = self.us_offset_s + (self.n_samples - 1) * self.us_res_s
-        r_min_mm = np.maximum(0.0, 0.5 * velocities_mm_s * (t_min - t_beam_off))
-        r_max_mm = np.maximum(1.0, 0.5 * velocities_mm_s * (t_max - t_beam_off))
+        t_min_beam = self.us_offset_s + t_beam_off
+        t_max_beam = self.us_offset_s + t_beam_off + (self.n_samples - 1) * self.us_res_s
+        r_min_mm = np.maximum(0.0, 0.5 * velocities_mm_s * t_min_beam)
+        r_max_mm = np.maximum(1.0, 0.5 * velocities_mm_s * t_max_beam)
 
         ang_rad = np.deg2rad(angles_deg)
         v_near = v_exits_mm + skew_signs * r_min_mm * np.sin(ang_rad)
@@ -153,11 +153,11 @@ class SScanReconstructor:
         if self._explicit_bounds is not None:
             self.v_min_mm, self.v_max_mm, self.w_min_mm, self.w_max_mm = self._explicit_bounds
         else:
-            pad_v = 8.0
-            self.v_min_mm = float(min(v_exits_mm.min(), v_near.min(), v_far.min(), -25.0) - pad_v)
-            self.v_max_mm = float(max(v_exits_mm.max(), v_near.max(), v_far.max(), 25.0) + pad_v)
+            pad_v = 5.0
+            self.v_min_mm = float(min(v_exits_mm.min(), v_near.min(), v_far.min(), -10.0) - pad_v)
+            self.v_max_mm = float(max(v_exits_mm.max(), v_near.max(), v_far.max(), 10.0) + pad_v)
             self.w_min_mm = 0.0
-            self.w_max_mm = float(max(w_far.max(), self.thickness_mm * 2.1, 30.0))
+            self.w_max_mm = float(max(w_far.max() * 1.05, self.thickness_mm * 2.5, 10.0))
 
         v_grid = np.linspace(self.v_min_mm, self.v_max_mm, self.nx, dtype=np.float64)
         w_grid = np.linspace(self.w_min_mm, self.w_max_mm, self.ny, dtype=np.float64)
@@ -197,8 +197,8 @@ class SScanReconstructor:
 
             vel_px = vel_sorted[b_lo_s]
             t0_px = t0_sorted[b_lo_s]
-            t_px = (2.0 * radius_mm / np.maximum(vel_px, 1.0)) + t0_px
-            s_frac = (t_px - self.us_offset_s) / max(self.us_res_s, 1e-12)
+            t_px = 2.0 * radius_mm / np.maximum(vel_px, 1.0)
+            s_frac = (t_px - (self.us_offset_s + t0_px)) / max(self.us_res_s, 1e-12)
 
             valid &= (s_frac >= 0.0) & (s_frac <= self.n_samples - 1)
             s_lo = np.clip(np.floor(s_frac).astype(np.int32), 0, self.n_samples - 1)
@@ -232,8 +232,8 @@ class SScanReconstructor:
                     right=-1.0,
                 )
             radius_mm = WW / max(np.cos(ang_rad_0), 1e-3)
-            t_px = (2.0 * radius_mm / max(vel_0, 1.0)) + t0_0
-            s_frac = (t_px - self.us_offset_s) / max(self.us_res_s, 1e-12)
+            t_px = 2.0 * radius_mm / max(vel_0, 1.0)
+            s_frac = (t_px - (self.us_offset_s + t0_0)) / max(self.us_res_s, 1e-12)
 
             valid = (
                 (beam_frac >= 0.0)
@@ -295,7 +295,7 @@ class SScanReconstructor:
         sign = skew_sign_for_angle(b.skew_angle)
         v0 = b.v_offset * 1000.0
         ang = np.deg2rad(b.refracted_angle)
-        t_max = self.us_offset_s + (self.n_samples - 1) * self.us_res_s - b.ultrasound_offset
+        t_max = self.us_offset_s + b.ultrasound_offset + (self.n_samples - 1) * self.us_res_s
         r_max = max(1.0, 0.5 * b.velocity * t_max * 1000.0)
         return np.array([v0, v0 + sign * r_max * np.sin(ang)]), np.array([0.0, r_max * np.cos(ang)])
 

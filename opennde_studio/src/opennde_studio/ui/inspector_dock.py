@@ -107,7 +107,15 @@ class SetupInspectorWidget(QWidget):
             if s.weld:
                 w = s.weld
                 self._add_kv(spec_node, "Biên dạng mối hàn", f"{w.bevel_shape}-Bevel ({w.symmetry})")
-                self._add_kv(spec_node, "Góc vát", f"{w.weld_angle:.1f}°")
+                if w.weld_angle > 0.0:
+                    ang_txt = f"{w.weld_angle:.1f}°"
+                elif w.hot_pass_angle and w.hot_pass_height > 0.0:
+                    ang_txt = f"{w.hot_pass_angle:.1f}° (HotPass)"
+                elif w.root_angle and w.root_height > 0.0:
+                    ang_txt = f"{w.root_angle:.1f}° (Root)"
+                else:
+                    ang_txt = f"{w.weld_angle:.1f}°"
+                self._add_kv(spec_node, "Góc vát", ang_txt)
                 if w.land_height > 0:
                     self._add_kv(spec_node, "Chân vát (Land)", f"{w.land_height * 1000:.1f} mm")
                 if w.haz_width > 0:
@@ -159,11 +167,16 @@ class SetupInspectorWidget(QWidget):
             for ds in g.datasets:
                 self._add_kv(gn, ds.data_class, f"shape={ds.hdf5_shape} ({ds.dtype_str})")
             for gate in g.gates:
-                self._add_kv(
-                    gn,
-                    gate.name,
-                    f"Start={gate.start * 1e6:.1f}µs, Len={gate.length * 1e6:.1f}µs, Thr={gate.threshold:.0f}%",
-                )
+                if gate.starts and gate.lengths:
+                    s_min, s_max = min(gate.starts) * 1e6, max(gate.starts) * 1e6
+                    l_min, l_max = min(gate.lengths) * 1e6, max(gate.lengths) * 1e6
+                    gate_txt = (
+                        f"{gate.geometry}: {s_min:.2f}–{s_max:.2f}µs, "
+                        f"Len={l_min:.1f}–{l_max:.1f}µs, Thr={gate.threshold:.0f}%"
+                    )
+                else:
+                    gate_txt = f"Start={gate.start * 1e6:.1f}µs, Len={gate.length * 1e6:.1f}µs, Thr={gate.threshold:.0f}%"
+                self._add_kv(gn, gate.name, gate_txt)
 
         self.tree.expandAll()
 

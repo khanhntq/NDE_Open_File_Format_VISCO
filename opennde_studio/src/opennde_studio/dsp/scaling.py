@@ -128,16 +128,20 @@ def compute_gate_readout(
             no_synchro=no_sync,
         )
 
-    g_start = gate_start_s if gate_start_s is not None else (gate.start_for_beam(beam_idx) if gate else us_offset_s)
+    t0_s = us_offset_s + ultrasound_beam_offset
+    g_start = gate_start_s if gate_start_s is not None else (gate.start_for_beam(beam_idx) if gate else t0_s)
     g_len = (
         gate_length_s
         if gate_length_s is not None
         else (gate.length_for_beam(beam_idx) if gate else n_samples * us_resolution_s)
     )
+    if g_len <= 0.0:
+        g_start = t0_s
+        g_len = n_samples * us_resolution_s
 
     if us_resolution_s > 0.0:
-        i0 = int(np.clip(round((g_start - us_offset_s) / us_resolution_s), 0, n_samples - 1))
-        i1 = int(np.clip(round((g_start + g_len - us_offset_s) / us_resolution_s), i0, n_samples - 1))
+        i0 = int(np.clip(round((g_start - t0_s) / us_resolution_s), 0, n_samples - 1))
+        i1 = int(np.clip(round((g_start + g_len - t0_s) / us_resolution_s), i0, n_samples - 1))
     else:
         i0, i1 = 0, n_samples - 1
 
@@ -158,8 +162,7 @@ def compute_gate_readout(
             amp_pct = float(window[rel])
         peak_idx = i0 + rel
 
-    t_peak = us_offset_s + peak_idx * us_resolution_s - ultrasound_beam_offset
-    t_peak = max(0.0, t_peak)
+    t_peak = max(0.0, t0_s + peak_idx * us_resolution_s)
     pa_mm = 0.5 * velocity_m_s * t_peak * 1000.0
     ang_rad = np.deg2rad(angle_deg)
     unfolded_depth_mm = pa_mm * float(np.cos(ang_rad))

@@ -98,10 +98,13 @@ class AScanView(QWidget):
             return
 
         self.curve.setData(time_us, amp_pct)
+        peak_abs = float(np.nanmax(np.abs(amp_pct))) if amp_pct.size else 100.0
         if is_bipolar:
-            self.plot.setYRange(-105.0, 105.0, padding=0.02)
+            y_lim = max(105.0, min(205.0, peak_abs * 1.08))
+            self.plot.setYRange(-y_lim, y_lim, padding=0.02)
         else:
-            self.plot.setYRange(0.0, 115.0, padding=0.02)
+            y_lim = max(115.0, min(205.0, peak_abs * 1.08))
+            self.plot.setYRange(0.0, y_lim, padding=0.02)
         self.plot.setXRange(float(time_us[0]), float(time_us[-1]), padding=0.01)
 
         if gate_a is not None:

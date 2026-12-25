@@ -46,6 +46,7 @@ from opennde_studio.dsp.merge_planner import (
     UnifiedCoordinatePlanner,
     auto_align_consecutive_segments,
     detect_document_skew,
+    suggest_skew_from_filename,
 )
 from opennde_studio.io.chunked_merger import (
     Hdf5ChunkedMerger,
@@ -318,7 +319,7 @@ class MergeWorkspace(QWidget):
         gap_lbl.setStyleSheet("color: #A5BED9; border: none;")
         form.addRow("Gap Fill:", gap_lbl)
 
-        target_lbl = QLabel("NDE Open File Format v4.4.0 (Validated)")
+        target_lbl = QLabel("NDE v4.4.0 Open Format (Valid)")
         target_lbl.setStyleSheet("color: #34D399; font-weight: 700; border: none;")
         form.addRow("Target:", target_lbl)
         side_lay.addLayout(form)
@@ -327,7 +328,7 @@ class MergeWorkspace(QWidget):
         self.chk_gain_comp.setChecked(False)
         side_lay.addWidget(self.chk_gain_comp)
 
-        self.chk_preserve_private = QCheckBox("Preserve /Private Group (Optional Pass-Through)")
+        self.chk_preserve_private = QCheckBox("Preserve /Private Group (Pass-Through)")
         self.chk_preserve_private.setChecked(True)
         self.chk_preserve_private.setToolTip(
             "Sao chép nguyên trạng nhóm /Private có sẵn từ file gốc đầu tiên sang file đầu ra "
@@ -416,11 +417,18 @@ class MergeWorkspace(QWidget):
             else:
                 off_mm = 0.0
 
-            skew_val = (
-                initial_skews[idx]
-                if (initial_skews is not None and idx < len(initial_skews))
-                else orig_skew
-            )
+            hint_notes: list[str] = []
+            if initial_skews is not None and idx < len(initial_skews):
+                skew_val = initial_skews[idx]
+            else:
+                hint_skew = suggest_skew_from_filename(p)
+                if hint_skew is not None and abs((hint_skew - orig_skew + 180.0) % 360.0 - 180.0) > 1e-3:
+                    skew_val = hint_skew
+                    hint_notes.append(
+                        f"Gợi ý Skew {hint_skew:.0f}° từ tên file '{p.name}' (metadata gốc {orig_skew:.0f}°)"
+                    )
+                else:
+                    skew_val = orig_skew
             rev = (
                 initial_reverses[idx]
                 if (initial_reverses is not None and idx < len(initial_reverses))
@@ -438,6 +446,8 @@ class MergeWorkspace(QWidget):
                 )
             )
             self._cscans.append(cs)
+            if hint_notes:
+                self.status_message.emit(" | ".join(hint_notes))
 
         self._rebuild_all()
 
