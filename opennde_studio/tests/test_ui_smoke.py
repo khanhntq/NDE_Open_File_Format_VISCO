@@ -121,7 +121,7 @@ def test_main_window_analysis_and_dual_sided_merge_ui_workflow(tmp_path: Path) -
     app.processEvents()
 
 
-def test_omnipc_layout_white_bg_vertical_ascan_and_linked_zoom() -> None:
+def test_omnipc_layout_white_bg_vertical_ascan_and_linked_zoom(tmp_path: Path) -> None:
     app = _get_app()
     win = OpenNdeMainWindow()
     win.show()
@@ -209,35 +209,33 @@ def test_omnipc_layout_white_bg_vertical_ascan_and_linked_zoom() -> None:
     win.ribbon.switch_to_merge_tab()
     win.merge_workspace.add_files([fixture, fixture_b])
     app.processEvents()
-    import tempfile
 
-    with tempfile.TemporaryDirectory() as td:
-        dual_out = Path(td) / "Hitech_DualSided_Test.nde"
-        Hdf5ChunkedMerger.merge(
-            win.merge_workspace._configs,
-            dual_out,
-            MergeExportOptions(merge_mode=MergeMode.AUTO_BY_SKEW),
-        )
-        win.open_nde_file(dual_out)
-        win.resize(1440, 860)
-        app.processEvents()
-        win.resize(1280, 800)
-        app.processEvents()
-        by0, by1 = aw.bscan_view.plot.viewRange()[1]
-        ay0, ay1 = aw.ascan_view.plot.viewRange()[1]
-        assert max(by0, by1) < 12.0, f"B-Scan depth was squashed by S-Scan aspect-lock padding: {(by0, by1)}"
-        assert max(ay0, ay1) < 12.0, f"A-Scan depth was squashed by S-Scan aspect-lock padding: {(ay0, ay1)}"
+    dual_out = tmp_path / "Hitech_DualSided_Test.nde"
+    Hdf5ChunkedMerger.merge(
+        win.merge_workspace._configs,
+        dual_out,
+        MergeExportOptions(merge_mode=MergeMode.AUTO_BY_SKEW),
+    )
+    win.open_nde_file(dual_out)
+    win.resize(1440, 860)
+    app.processEvents()
+    win.resize(1280, 800)
+    app.processEvents()
+    by0, by1 = aw.bscan_view.plot.viewRange()[1]
+    ay0, ay1 = aw.ascan_view.plot.viewRange()[1]
+    assert max(by0, by1) < 12.0, f"B-Scan depth was squashed by S-Scan aspect-lock padding: {(by0, by1)}"
+    assert max(ay0, ay1) < 12.0, f"A-Scan depth was squashed by S-Scan aspect-lock padding: {(ay0, ay1)}"
 
-        # Real user wheel zoom on S-Scan STILL links smoothly to B-Scan & A-Scan
-        aw.sscan_view.plot.plotItem.vb.scaleBy((0.5, 0.5), center=(0.0, 4.0))
-        app.processEvents()
-        s_target_y = aw.sscan_view.plot.plotItem.vb.state["targetRange"][1]
-        exp_y0 = max(0.0, float(min(s_target_y)))
-        exp_y1 = max(exp_y0 + 0.5, float(max(s_target_y)))
-        by0_z, by1_z = aw.bscan_view.plot.viewRange()[1]
-        ay0_z, ay1_z = aw.ascan_view.plot.viewRange()[1]
-        assert abs(min(by0_z, by1_z) - exp_y0) < 0.25 and abs(max(by0_z, by1_z) - exp_y1) < 0.25
-        assert abs(min(ay0_z, ay1_z) - exp_y0) < 0.25 and abs(max(ay0_z, ay1_z) - exp_y1) < 0.25
+    # Real user wheel zoom on S-Scan STILL links smoothly to B-Scan & A-Scan
+    aw.sscan_view.plot.plotItem.vb.scaleBy((0.5, 0.5), center=(0.0, 4.0))
+    app.processEvents()
+    s_target_y = aw.sscan_view.plot.plotItem.vb.state["targetRange"][1]
+    exp_y0 = max(0.0, float(min(s_target_y)))
+    exp_y1 = max(exp_y0 + 0.5, float(max(s_target_y)))
+    by0_z, by1_z = aw.bscan_view.plot.viewRange()[1]
+    ay0_z, ay1_z = aw.ascan_view.plot.viewRange()[1]
+    assert abs(min(by0_z, by1_z) - exp_y0) < 0.25 and abs(max(by0_z, by1_z) - exp_y1) < 0.25
+    assert abs(min(ay0_z, ay1_z) - exp_y0) < 0.25 and abs(max(ay0_z, ay1_z) - exp_y1) < 0.25
 
     win.close()
     app.processEvents()
