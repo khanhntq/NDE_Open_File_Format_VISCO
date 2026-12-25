@@ -61,3 +61,10 @@ iscc installer\opennde_studio.iss
 - **Giấy phép phần mềm**: **MIT License** — xem [LICENSE](LICENSE) (bảo toàn đầy đủ `Copyright (c) 2025 Evident` và `Copyright (c) 2026 VISCO`).
 - **Tuyên bố nguồn gốc & Nhãn hiệu**: Xem [NOTICE](NOTICE).
 - **Giấy phép thư viện bên thứ ba** (bao gồm tuân thủ **GNU LGPL v3** cho `PySide6 / Qt 6` đóng gói dạng thư viện động `onedir`, cùng các thư viện `h5py/HDF5`, `PyQtGraph`, `NumPy`, `SciPy`, `fastjsonschema`, `Pillow`): Xem [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+
+## Ghi nhận Dữ liệu Mẫu Kiểm thử (Test Data Attribution)
+
+Xin trân trọng cảm ơn các đơn vị kiểm định tại Việt Nam đã hỗ trợ dữ liệu siêu âm thực tế (`.nde`) phục vụ kiểm thử tự động trong thư mục `opennde_studio/tests/fixtures/` (không đóng gói kèm bộ cài `.exe`):
+
+- **HITECH NDT** — [https://hitechndt.vn/vi/trang-chu/](https://hitechndt.vn/vi/trang-chu/) (`tests/fixtures/hitech_ndt/`)
+- **ALPHA INSPECTION JSC (AlphaNDT)** — [https://www.alpha-ndt.com/contact](https://www.alpha-ndt.com/contact) (`tests/fixtures/alpha_ndt/`)

@@ -58,3 +58,17 @@ under their respective licenses — notably Qt for Python (PySide6 / Qt 6) under
 the GNU LGPL v3, packaged as dynamically replaceable shared libraries in onedir
 layout. See `opennde_studio/THIRD_PARTY_LICENSES.md` for complete license texts,
 attribution notices, and LGPL v3 relinking/source instructions.
+
+5. Real-World Sample Test Data Attribution (`opennde_studio/tests/fixtures/`)
+-----------------------------------------------------------------------------
+Real-world `.nde` ultrasonic inspection sample files included in the automated
+test suite (`opennde_studio/tests/fixtures/`, not bundled in Windows installer
+releases) are credited to their respective providers:
+
+- High Technology Nondestructive Testing Service Co., Ltd. (HITECH NDT)
+  Website : https://hitechndt.vn/vi/trang-chu/
+  Fixtures: `opennde_studio/tests/fixtures/hitech_ndt/`
+
+- ALPHA INSPECTION JSC (AlphaNDT)
+  Website : https://www.alpha-ndt.com/contact
+  Fixtures: `opennde_studio/tests/fixtures/alpha_ndt/`
