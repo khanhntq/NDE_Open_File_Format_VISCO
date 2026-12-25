@@ -1,0 +1,9 @@
+{
+  "install": "python3 -m pip install --no-input mkdocs-material mkdocs-glightbox mkdocs-print-site-plugin mike",
+  "terminals": [
+    {
+      "name": "Docs Preview",
+      "command": "python3 -B -m mkdocs serve -f site/mkdocs.yml"
+    }
+  ]
+}
