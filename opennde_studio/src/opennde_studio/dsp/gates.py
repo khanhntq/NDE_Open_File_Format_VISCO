@@ -785,7 +785,106 @@ def _extract_gate_peaks(
     return max_vals, argmax
 
 
-def compute_bscan_scaled(
+@dataclass(slots=True)
+class BScanResult:
+    """Computed 2D B-Scan image with physical Scan and Ultrasound (Depth or Sound Path) axes."""
+
+    data: np.ndarray  # Shape (n_scan, n_us), float32 (NaN where hasData == 0 or outside beam window)
+    scan_mm: np.ndarray  # Length n_scan (mm)
+    y_mm: np.ndarray  # Length n_us: TrueDepth (mm) or Sound Path PA (mm)
+    y_axis_kind: str = "depth_mm"  # "depth_mm" | "sound_path_mm"
+    us_per_mm: float = 0.0  # Scale factor converting left y_mm ticks to right Time (µs) ticks
+    is_merged: bool = False
+    is_sectorial: bool = False
+
+
+def composite_bscan_results(results: list[BScanResult], *, is_bipolar: bool = False) -> BScanResult:
+    """Composite multiple B-Scan results (e.g., Dual-Sided 90° + 270°) on a common physical grid."""
+    if not results:
+        raise ValueError("composite_bscan_results requires at least one BScanResult.")
+    base = results[0]
+    if len(results) == 1:
+        return base
+
+    # Check if all inputs share the exact same scan and Y axis grids
+    same_grid = all(
+        r.data.shape == base.data.shape
+        and r.y_axis_kind == base.y_axis_kind
+        and r.scan_mm.size == base.scan_mm.size
+        and r.y_mm.size == base.y_mm.size
+        and np.allclose(r.y_mm, base.y_mm, atol=1e-2)
+        for r in results[1:]
+    )
+    if same_grid:
+        acc = base.data.astype(np.float32, copy=True)
+        for other in results[1:]:
+            if is_bipolar:
+                a_abs = np.where(np.isfinite(acc), np.abs(acc), -1.0)
+                b_abs = np.where(np.isfinite(other.data), np.abs(other.data), -1.0)
+                acc = np.where(b_abs > a_abs, other.data, acc)
+            else:
+                acc = np.fmax(acc, other.data)
+        return BScanResult(
+            data=acc.astype(np.float32, copy=False),
+            scan_mm=base.scan_mm,
+            y_mm=base.y_mm,
+            y_axis_kind=base.y_axis_kind,
+            us_per_mm=base.us_per_mm,
+            is_merged=base.is_merged,
+            is_sectorial=base.is_sectorial,
+        )
+
+    # Different Y spans or lengths: linearly resample onto union Y grid preserving finest resolution
+    y_min = min(float(r.y_mm[0]) for r in results if r.y_mm.size)
+    y_max = max(float(r.y_mm[-1]) for r in results if r.y_mm.size)
+    steps = [
+        (float(r.y_mm[-1]) - float(r.y_mm[0])) / max(1, r.y_mm.size - 1)
+        for r in results
+        if r.y_mm.size >= 2 and float(r.y_mm[-1]) > float(r.y_mm[0])
+    ]
+    max_orig = max(r.y_mm.size for r in results)
+    if steps:
+        min_dy = min(steps)
+        n_y = int(np.clip(round((y_max - y_min) / max(min_dy, 1e-6)) + 1, max_orig, max_orig * 2))
+    else:
+        n_y = max_orig
+    n_scan = base.data.shape[0]
+    y_grid = np.linspace(y_min, max(y_max, y_min + 1e-3), n_y, dtype=np.float64)
+    acc = np.full((n_scan, n_y), np.nan, dtype=np.float32)
+
+    for r in results:
+        if r.data.shape[0] != n_scan or r.y_mm.size < 2:
+            continue
+        step_r = (float(r.y_mm[-1]) - float(r.y_mm[0])) / max(1, r.y_mm.size - 1)
+        if step_r <= 1e-9:
+            continue
+        idx_f = (y_grid - float(r.y_mm[0])) / step_r
+        valid = (idx_f >= -1e-6) & (idx_f <= (r.y_mm.size - 1) + 1e-6)
+        idx_c = np.clip(idx_f, 0.0, float(r.y_mm.size - 1))
+        k0 = np.clip(np.floor(idx_c).astype(np.int32), 0, r.y_mm.size - 1)
+        k1 = np.clip(k0 + 1, 0, r.y_mm.size - 1)
+        frac = np.clip(idx_c - k0, 0.0, 1.0).astype(np.float32)
+        interp = (1.0 - frac[None, :]) * r.data[:, k0] + frac[None, :] * r.data[:, k1]
+        interp = np.where(valid[None, :], interp, np.nan).astype(np.float32)
+        if is_bipolar:
+            a_abs = np.where(np.isfinite(acc), np.abs(acc), -1.0)
+            b_abs = np.where(np.isfinite(interp), np.abs(interp), -1.0)
+            acc = np.where(b_abs > a_abs, interp, acc)
+        else:
+            acc = np.fmax(acc, interp)
+
+    return BScanResult(
+        data=acc,
+        scan_mm=base.scan_mm,
+        y_mm=y_grid,
+        y_axis_kind=base.y_axis_kind,
+        us_per_mm=base.us_per_mm,
+        is_merged=base.is_merged,
+        is_sectorial=base.is_sectorial,
+    )
+
+
+def compute_bscan_result(
     reader: NdeFileReader,
     group: GroupInfo,
     *,
@@ -793,13 +892,21 @@ def compute_bscan_scaled(
     v_index: int = 0,
     merged: bool = False,
     chunk_steps: int = 64,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute scaled 2D B-Scan (n_scan, n_us) with TrueDepth alignment & hasData masking.
+) -> BScanResult:
+    """Compute scaled 2D B-Scan with Evident OmniScan/OmniPC Merged B-Scan fidelity & hasData masking.
 
-    When `merged=True` across multiple PAUT beams (Linear or Sectorial), aligns every beam
-    to its true physical depth `w_b(k) = 0.5 * v_b * cos(theta_b) * (t0_us + t0_beam_b + k*dt)`
-    before taking the NaN-safe max (or signed max-abs for bipolar RF), and masks out invalid
-    (`hasData == 0`) cells so Linear and Sectorial Merged B-Scans never smear or saturate.
+    - **Single-Beam / Conventional UT (`merged=False` or `n_beams <= 1`)**:
+      Returns TrueDepth `W(t) = 0.5 * v * t * cos(theta)` with `hasData == 0` masked to NaN.
+    - **Multi-Beam Merged B-Scan (`merged=True`, `n_beams > 1`)**:
+      Follows Evident OmniScan X3/X4 & OmniPC's official Merged B-Scan ("closing the fan"):
+      merges valid beams along the aligned Ultrasound / Sound Path axis
+      `r_b(k) = 0.5 * v_b * (t0_us + t0_beam_b + k * dt)` (lossless direct max when beams share
+      the same ultrasound offset; linear interpolation along `r` when `ultrasoundOffset` varies).
+      * For **Linear PAUT** (constant refracted angle, `angle_span <= 0.5°`): every beam shares the
+        same `cos(theta)`, so `y_mm = r * cos(theta)` is exact **TrueDepth (`depth_mm`)**.
+      * For **Sectorial PAUT** (sweeping angles, `angle_span > 0.5°`): avoids per-beam `cos(theta_b)`
+        distortion that shatters one reflector into repeated horizontal zebra bands; returns exact
+        uncompressed **Sound Path PA (`sound_path_mm`)** matching OmniPC `PA1` & A-Scan time (µs).
     """
     ds: DatasetInfo | None = group.primary_ascan_dataset
     if ds is None:
@@ -820,11 +927,13 @@ def compute_bscan_scaled(
 
     beams = ds.dimensions[beam_axis].beams if beam_axis is not None else []
     n_beams = len(beams)
+    angles_all = np.array([b.refracted_angle for b in beams], dtype=np.float64) if beams else np.array([0.0])
+    is_sectorial = n_beams >= 2 and float(angles_all.max() - angles_all.min()) > 0.5
 
     status_ds = group.ascan_status_dataset
     h5_status = reader.get_hdf5_dataset(status_ds.path) if status_ds and status_ds.path in reader.h5 else None
 
-    # --- Single-Beam or Non-Beam B-Scan ---
+    # --- Single-Beam or Non-Beam B-Scan (TrueDepth) ---
     if not merged or beam_axis is None or n_beams <= 1:
         raw_bscan = reader.read_bscan_volume_slice(
             ds, beam_index=beam_index, v_index=v_index, merged=False
@@ -843,6 +952,7 @@ def compute_bscan_scaled(
         cos_ang = max(abs(float(np.cos(np.deg2rad(angle_deg)))), 0.05)
         t_s = us_dim.offset + beam_t0 + np.arange(n_us, dtype=np.float64) * us_dim.resolution
         depth_mm = 0.5 * vel * t_s * cos_ang * 1000.0
+        us_per_mm = 2000.0 / max(vel * cos_ang, 1e-6)
 
         if h5_status is not None and status_ds is not None:
             hd_col = _read_status_1d_for_bscan(
@@ -851,41 +961,60 @@ def compute_bscan_scaled(
             if hd_col is not None and not np.all(hd_col):
                 scaled = np.where(hd_col[:, None], scaled, np.nan).astype(np.float32)
 
-        return scaled, scan_mm, depth_mm
+        return BScanResult(
+            data=scaled,
+            scan_mm=scan_mm,
+            y_mm=depth_mm,
+            y_axis_kind="depth_mm",
+            us_per_mm=us_per_mm,
+            is_merged=False,
+            is_sectorial=is_sectorial,
+        )
 
-    # --- Multi-Beam TrueDepth Merged B-Scan (Linear & Sectorial PAUT) ---
-    w_starts = np.empty(n_beams, dtype=np.float64)
-    w_ends = np.empty(n_beams, dtype=np.float64)
+    # --- Multi-Beam Merged B-Scan (Aligned Ultrasound / Sound Path Axis — Zero Zebra Splitting!) ---
+    r_starts = np.empty(n_beams, dtype=np.float64)
+    r_ends = np.empty(n_beams, dtype=np.float64)
     span_t = max(0, n_us - 1) * us_dim.resolution
     for b_i, b in enumerate(beams):
-        cos_a = max(abs(float(np.cos(np.deg2rad(b.refracted_angle)))), 0.05)
         t0 = us_dim.offset + b.ultrasound_offset
-        w_starts[b_i] = 0.5 * b.velocity * t0 * cos_a * 1000.0
-        w_ends[b_i] = 0.5 * b.velocity * (t0 + span_t) * cos_a * 1000.0
+        r_starts[b_i] = 0.5 * b.velocity * t0 * 1000.0
+        r_ends[b_i] = 0.5 * b.velocity * (t0 + span_t) * 1000.0
 
+    dr0 = abs(r_ends[0] - r_starts[0]) / max(1, n_us - 1)
+    tol_r = max(0.5 * dr0, 1e-4)
     same_grid = (
-        float(np.max(np.abs(w_starts - w_starts[0]))) < 1e-2
-        and float(np.max(np.abs(w_ends - w_ends[0]))) < 1e-2
+        float(np.max(np.abs(r_starts - r_starts[0]))) <= tol_r
+        and float(np.max(np.abs(r_ends - r_ends[0]))) <= tol_r
     )
+
     if same_grid:
-        depth_mm = np.linspace(float(w_starts[0]), float(w_ends[0]), n_us, dtype=np.float64)
-        sample_idx_map = None
-        sample_valid_map = None
+        r_grid = np.linspace(float(r_starts[0]), float(r_ends[0]), n_us, dtype=np.float64)
+        k0_map = None
+        k1_map = None
+        frac_map = None
+        valid_map = None
     else:
-        w_min = float(np.min(w_starts))
-        w_max = float(np.max(w_ends))
-        if w_max <= w_min:
-            w_max = w_min + 1.0
-        depth_mm = np.linspace(w_min, w_max, n_us, dtype=np.float64)
-        sample_idx_map = np.zeros((n_beams, n_us), dtype=np.int32)
-        sample_valid_map = np.zeros((n_beams, n_us), dtype=bool)
+        r_min = float(np.min(r_starts))
+        r_max = float(np.max(r_ends))
+        if r_max <= r_min:
+            r_max = r_min + 1.0
+        r_grid = np.linspace(r_min, r_max, n_us, dtype=np.float64)
+        k0_map = np.zeros((n_beams, n_us), dtype=np.int32)
+        k1_map = np.zeros((n_beams, n_us), dtype=np.int32)
+        frac_map = np.zeros((n_beams, n_us), dtype=np.float32)
+        valid_map = np.zeros((n_beams, n_us), dtype=bool)
         for b_i in range(n_beams):
-            step_b = (w_ends[b_i] - w_starts[b_i]) / max(1, n_us - 1)
+            step_b = (r_ends[b_i] - r_starts[b_i]) / max(1, n_us - 1)
             if step_b <= 1e-9:
                 continue
-            idx_f = (depth_mm - w_starts[b_i]) / step_b
-            sample_valid_map[b_i, :] = (idx_f >= -0.5) & (idx_f <= (n_us - 0.5))
-            sample_idx_map[b_i, :] = np.clip(np.rint(idx_f).astype(np.int32), 0, n_us - 1)
+            idx_f = (r_grid - r_starts[b_i]) / step_b
+            valid_map[b_i, :] = (idx_f >= -1e-6) & (idx_f <= (n_us - 1) + 1e-6)
+            idx_c = np.clip(idx_f, 0.0, float(n_us - 1))
+            k0 = np.clip(np.floor(idx_c).astype(np.int32), 0, n_us - 1)
+            k1 = np.clip(k0 + 1, 0, n_us - 1)
+            k0_map[b_i, :] = k0
+            k1_map[b_i, :] = k1
+            frac_map[b_i, :] = np.clip(idx_c - k0, 0.0, 1.0).astype(np.float32)
 
     h5_amp = reader.get_hdf5_dataset(ds.path)
     out = np.full((n_scan, n_us), np.nan, dtype=np.float32)
@@ -935,29 +1064,79 @@ def compute_bscan_scaled(
                 red = np.max(safe, axis=1)
                 out[start:stop, :] = np.where(any_ok, red, np.nan)
         else:
-            assert sample_idx_map is not None and sample_valid_map is not None
+            assert k0_map is not None and k1_map is not None and frac_map is not None and valid_map is not None
             acc = np.full((c_len, n_us), np.nan, dtype=np.float32)
             if is_bipolar:
                 acc_abs = np.full((c_len, n_us), -1.0, dtype=np.float32)
                 for b_i in range(n_beams):
-                    v_mask = sample_valid_map[b_i]
+                    v_mask = valid_map[b_i]
                     if not np.any(v_mask):
                         continue
-                    b_vals = np.where(v_mask[None, :], scaled_chunk[:, b_i, sample_idx_map[b_i]], np.nan)
+                    f_b = frac_map[b_i]
+                    interp_b = (1.0 - f_b[None, :]) * scaled_chunk[:, b_i, k0_map[b_i]] + (
+                        f_b[None, :] * scaled_chunk[:, b_i, k1_map[b_i]]
+                    )
+                    b_vals = np.where(v_mask[None, :], interp_b, np.nan)
                     b_abs = np.where(np.isfinite(b_vals), np.abs(b_vals), -1.0)
                     take = b_abs > acc_abs
                     acc = np.where(take, b_vals, acc)
                     acc_abs = np.where(take, b_abs, acc_abs)
             else:
                 for b_i in range(n_beams):
-                    v_mask = sample_valid_map[b_i]
+                    v_mask = valid_map[b_i]
                     if not np.any(v_mask):
                         continue
-                    b_vals = np.where(v_mask[None, :], scaled_chunk[:, b_i, sample_idx_map[b_i]], np.nan)
+                    f_b = frac_map[b_i]
+                    interp_b = (1.0 - f_b[None, :]) * scaled_chunk[:, b_i, k0_map[b_i]] + (
+                        f_b[None, :] * scaled_chunk[:, b_i, k1_map[b_i]]
+                    )
+                    b_vals = np.where(v_mask[None, :], interp_b, np.nan)
                     acc = np.fmax(acc, b_vals)
             out[start:stop, :] = acc
 
-    return out, scan_mm, depth_mm
+    mean_vel = float(np.mean([b.velocity for b in beams])) if beams else group.velocity
+    if not is_sectorial:
+        # Linear / constant-angle PAUT: exact TrueDepth W = r * cos(theta)
+        cos_const = max(abs(float(np.cos(np.deg2rad(float(np.mean(angles_all)))))), 0.05)
+        y_mm = r_grid * cos_const
+        y_axis_kind = "depth_mm"
+        us_per_mm = 2000.0 / max(mean_vel * cos_const, 1e-6)
+    else:
+        # Sectorial PAUT Merged B-Scan: exact Sound Path PA (mm) matching OmniPC / OmniScan
+        y_mm = r_grid
+        y_axis_kind = "sound_path_mm"
+        us_per_mm = 2000.0 / max(mean_vel, 1e-6)
+
+    return BScanResult(
+        data=out,
+        scan_mm=scan_mm,
+        y_mm=y_mm,
+        y_axis_kind=y_axis_kind,
+        us_per_mm=us_per_mm,
+        is_merged=True,
+        is_sectorial=is_sectorial,
+    )
+
+
+def compute_bscan_scaled(
+    reader: NdeFileReader,
+    group: GroupInfo,
+    *,
+    beam_index: int = 0,
+    v_index: int = 0,
+    merged: bool = False,
+    chunk_steps: int = 64,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return `(data_2d, scan_mm, y_mm)` from `compute_bscan_result`."""
+    res = compute_bscan_result(
+        reader,
+        group,
+        beam_index=beam_index,
+        v_index=v_index,
+        merged=merged,
+        chunk_steps=chunk_steps,
+    )
+    return res.data, res.scan_mm, res.y_mm
 
 
 def _read_status_1d_for_bscan(

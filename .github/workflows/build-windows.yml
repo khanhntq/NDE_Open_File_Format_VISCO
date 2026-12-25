@@ -2,6 +2,11 @@ name: Build OpenNDE Studio (Windows x64)
 
 on:
   workflow_dispatch:
+    inputs:
+      submit_signpath:
+        description: "Submit build to SignPath when SIGNING_PROVIDER=signpath"
+        type: boolean
+        default: false
   release:
     types: [published]
   push:
@@ -15,6 +20,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   test-and-package-windows:
@@ -25,6 +32,25 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Resolve application version
+        id: version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.release.tag_name }}"
+          if ($tag) {
+            $ver = $tag.TrimStart("v")
+          } else {
+            $initContent = Get-Content -Path "opennde_studio/src/opennde_studio/__init__.py" -Raw -Encoding UTF8
+            if ($initContent -match '__version__\s*=\s*"([^"]+)"') {
+              $ver = $Matches[1]
+            } else {
+              throw "Cannot determine __version__ from opennde_studio/__init__.py"
+            }
+          }
+          "app_version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+          "tag_version=v$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+          Write-Host "Resolved OpenNDE Studio version: $ver (tag v$ver)"
 
       - name: Install dependencies
         working-directory: opennde_studio
@@ -38,24 +64,149 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: pytest -v
 
-      - name: Build Windows portable bundle (PyInstaller)
+      - name: Build Windows portable bundle (PyInstaller, UPX disabled, PE metadata embedded)
         working-directory: opennde_studio
         run: pyinstaller --clean --noconfirm build_windows.spec
 
-      - name: Build Windows installer (Inno Setup)
+      - name: Verify embedded PE VersionInfo on OpenNDE_Studio.exe
         working-directory: opennde_studio
-        run: iscc installer\opennde_studio.iss
+        shell: pwsh
+        run: |
+          $vi = (Get-Item "dist\OpenNDE_Studio\OpenNDE_Studio.exe").VersionInfo
+          Write-Host "ProductName   : $($vi.ProductName)"
+          Write-Host "CompanyName   : $($vi.CompanyName)"
+          Write-Host "FileVersion   : $($vi.FileVersion)"
+          Write-Host "ProductVersion: $($vi.ProductVersion)"
+          if ($vi.ProductName -ne "OpenNDE Studio") {
+            throw "Unexpected PE ProductName: $($vi.ProductName)"
+          }
 
-      - name: Package portable ZIP & SHA256 checksums
+      # -----------------------------------------------------------------------
+      # Option A: Azure Key Vault Premium HSM signing (AzureSignTool)
+      # Triggered when repo variable SIGNING_PROVIDER == 'azure_keyvault'
+      # -----------------------------------------------------------------------
+      - name: Install AzureSignTool (Azure Key Vault HSM)
+        if: vars.SIGNING_PROVIDER == 'azure_keyvault'
+        shell: pwsh
+        run: dotnet tool install --global azuresigntool
+
+      - name: Sign OpenNDE_Studio.exe (Azure Key Vault HSM)
+        if: vars.SIGNING_PROVIDER == 'azure_keyvault'
         working-directory: opennde_studio
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          AKV_URL: ${{ secrets.AZURE_KEY_VAULT_URI }}
+          AKV_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AKV_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AKV_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AKV_CERT_NAME: ${{ secrets.AZURE_CERT_NAME }}
+          TSA_URL: ${{ vars.SIGNING_TIMESTAMP_URL || 'http://timestamp.digicert.com' }}
+        shell: pwsh
+        run: |
+          AzureSignTool sign `
+            -kvu "$env:AKV_URL" `
+            -kvi "$env:AKV_CLIENT_ID" `
+            -kvs "$env:AKV_CLIENT_SECRET" `
+            -kvt "$env:AKV_TENANT_ID" `
+            -kvc "$env:AKV_CERT_NAME" `
+            -tr "$env:TSA_URL" `
+            -td sha256 `
+            -fd sha256 `
+            -d "OpenNDE Studio by VISCO" `
+            -du "https://visco.com.vn" `
+            "dist\OpenNDE_Studio\OpenNDE_Studio.exe"
+          .\scripts\sign_windows.ps1 -VerifyOnly -TargetFiles @("dist\OpenNDE_Studio\OpenNDE_Studio.exe")
+
+      # -----------------------------------------------------------------------
+      # Option B: SSL.com eSigner Cloud HSM signing (CodeSignTool)
+      # Triggered when repo variable SIGNING_PROVIDER == 'esigner'
+      # -----------------------------------------------------------------------
+      - name: Sign OpenNDE_Studio.exe (SSL.com eSigner Cloud HSM)
+        if: vars.SIGNING_PROVIDER == 'esigner'
+        uses: sslcom/esigner-codesign@develop
+        with:
+          command: sign
+          username: ${{ secrets.ESIGNER_USERNAME }}
+          password: ${{ secrets.ESIGNER_PASSWORD }}
+          credential_id: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ESIGNER_TOTP_SECRET }}
+          file_path: ${{ github.workspace }}\opennde_studio\dist\OpenNDE_Studio\OpenNDE_Studio.exe
+          override: true
+          malware_block: true
+          environment_name: ${{ vars.ESIGNER_ENV || 'PROD' }}
+
+      - name: Verify OpenNDE_Studio.exe signature (SSL.com eSigner)
+        if: vars.SIGNING_PROVIDER == 'esigner'
+        working-directory: opennde_studio
+        shell: pwsh
+        run: .\scripts\sign_windows.ps1 -VerifyOnly -TargetFiles @("dist\OpenNDE_Studio\OpenNDE_Studio.exe")
+
+      # -----------------------------------------------------------------------
+      # Build Windows Installer (Inno Setup 6)
+      # When Azure Key Vault is active, passes /DSIGNTOOL so BOTH unins000.exe
+      # and OpenNDE_Studio_Setup_*.exe are signed during compilation.
+      # -----------------------------------------------------------------------
+      - name: Build signed Windows installer + SignedUninstaller (Azure Key Vault HSM)
+        if: vars.SIGNING_PROVIDER == 'azure_keyvault'
+        working-directory: opennde_studio
+        env:
+          AKV_URL: ${{ secrets.AZURE_KEY_VAULT_URI }}
+          AKV_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AKV_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AKV_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AKV_CERT_NAME: ${{ secrets.AZURE_CERT_NAME }}
+          TSA_URL: ${{ vars.SIGNING_TIMESTAMP_URL || 'http://timestamp.digicert.com' }}
+          APP_VER: ${{ steps.version.outputs.app_version }}
+        shell: pwsh
+        run: |
+          $signCmd = "AzureSignTool sign -kvu `"$env:AKV_URL`" -kvi `"$env:AKV_CLIENT_ID`" -kvs `"$env:AKV_CLIENT_SECRET`" -kvt `"$env:AKV_TENANT_ID`" -kvc `"$env:AKV_CERT_NAME`" -tr `"$env:TSA_URL`" -td sha256 -fd sha256 -d `"OpenNDE Studio Setup`" -du `"https://visco.com.vn`" `$f"
+          iscc "/DMyAppVersion=$env:APP_VER" "/DSIGNTOOL" "/Ssigntool=$signCmd" installer\opennde_studio.iss
+          .\scripts\sign_windows.ps1 -VerifyOnly -TargetFiles @("dist_installer\OpenNDE_Studio_Setup_v$($env:APP_VER)_x64.exe")
+
+      - name: Build Windows installer (Inno Setup)
+        if: vars.SIGNING_PROVIDER != 'azure_keyvault'
+        working-directory: opennde_studio
+        env:
+          APP_VER: ${{ steps.version.outputs.app_version }}
+        run: iscc /DMyAppVersion=%APP_VER% installer\opennde_studio.iss
+
+      - name: Sign Windows installer (SSL.com eSigner Cloud HSM)
+        if: vars.SIGNING_PROVIDER == 'esigner'
+        uses: sslcom/esigner-codesign@develop
+        with:
+          command: sign
+          username: ${{ secrets.ESIGNER_USERNAME }}
+          password: ${{ secrets.ESIGNER_PASSWORD }}
+          credential_id: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
+          totp_secret: ${{ secrets.ESIGNER_TOTP_SECRET }}
+          file_path: ${{ github.workspace }}\opennde_studio\dist_installer\OpenNDE_Studio_Setup_v${{ steps.version.outputs.app_version }}_x64.exe
+          override: true
+          malware_block: true
+          environment_name: ${{ vars.ESIGNER_ENV || 'PROD' }}
+
+      - name: Verify Windows installer signature (SSL.com eSigner)
+        if: vars.SIGNING_PROVIDER == 'esigner'
+        working-directory: opennde_studio
+        env:
+          APP_VER: ${{ steps.version.outputs.app_version }}
+        shell: pwsh
+        run: .\scripts\sign_windows.ps1 -VerifyOnly -TargetFiles @("dist_installer\OpenNDE_Studio_Setup_v$($env:APP_VER)_x64.exe")
+
+      - name: Notice when building unsigned (no SIGNING_PROVIDER configured)
+        if: vars.SIGNING_PROVIDER == ''
+        shell: pwsh
+        run: |
+          Write-Host "::notice::SIGNING_PROVIDER repository variable is not set; building unsigned Windows packages (PE metadata + UPX=False + GitHub Build Provenance still active). See CODE_SIGNING.md to enable SignPath Foundation, SSL.com eSigner, or Azure Key Vault."
+
+      - name: Package release bundle & SHA256 checksums
+        working-directory: opennde_studio
+        env:
+          TAG_VERSION: ${{ steps.version.outputs.tag_version }}
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist_release | Out-Null
+          Get-ChildItem -Path dist_release -File -ErrorAction SilentlyContinue | Remove-Item -Force
           Copy-Item dist_installer\*.exe dist_release\
-          $version = if ($env:RELEASE_TAG) { $env:RELEASE_TAG } else { "v1.4.0" }
-          $zipPath = "dist_release\OpenNDE_Studio_${version}_Windows_x64_Portable.zip"
+          $zipPath = "dist_release\OpenNDE_Studio_$($env:TAG_VERSION)_Windows_x64_Portable.zip"
           Compress-Archive -Path "dist\OpenNDE_Studio\*" -DestinationPath $zipPath -Force
           Get-FileHash dist_release\* -Algorithm SHA256 | ForEach-Object {
             "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)"
@@ -63,10 +214,85 @@ jobs:
           Get-ChildItem dist_release\
 
       - name: Upload Windows Installer & Portable Bundle
+        id: upload-bundle
         uses: actions/upload-artifact@v4
         with:
           name: OpenNDE_Studio_Windows_x64
           path: opennde_studio/dist_release/
+
+      # -----------------------------------------------------------------------
+      # Option C: SignPath Foundation Free Open-Source Signing
+      # Triggered on releases (or manual dispatch with submit_signpath=true)
+      # when repo variable SIGNING_PROVIDER == 'signpath'
+      # -----------------------------------------------------------------------
+      - name: Submit release bundle to SignPath Foundation
+        if: >-
+          vars.SIGNING_PROVIDER == 'signpath' &&
+          (github.event_name == 'release' || inputs.submit_signpath == true)
+        id: signpath
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG }}
+          github-artifact-id: ${{ steps.upload-bundle.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: opennde_studio/dist_signed
+
+      - name: Verify SignPath-signed binaries & refresh SHA256SUMS.txt
+        if: >-
+          vars.SIGNING_PROVIDER == 'signpath' &&
+          (github.event_name == 'release' || inputs.submit_signpath == true)
+        working-directory: opennde_studio
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "dist_signed")) {
+            throw "SignPath output directory dist_signed not found."
+          }
+          $signedFiles = Get-ChildItem -Path dist_signed -File -Recurse | Where-Object { $_.Extension -in @(".exe", ".zip") }
+          if (-not $signedFiles) {
+            throw "No signed .exe or .zip files returned by SignPath."
+          }
+          Get-ChildItem -Path dist_release -File -ErrorAction SilentlyContinue | Remove-Item -Force
+          foreach ($f in $signedFiles) {
+            Copy-Item -Path $f.FullName -Destination (Join-Path "dist_release" $f.Name) -Force
+          }
+
+          # Strictly verify every signed .exe (both installer and portable OpenNDE_Studio.exe inside zip)
+          $exeTargets = @(Get-ChildItem -Path dist_release\*.exe | ForEach-Object { $_.FullName })
+          $zipCheck = Get-ChildItem -Path dist_release\*Portable.zip | Select-Object -First 1
+          if ($zipCheck) {
+            $tmpUnzip = Join-Path $env:TEMP "opennde_signpath_verify"
+            if (Test-Path $tmpUnzip) { Remove-Item -Recurse -Force $tmpUnzip }
+            Expand-Archive -Path $zipCheck.FullName -DestinationPath $tmpUnzip -Force
+            $portableExe = Join-Path $tmpUnzip "OpenNDE_Studio.exe"
+            if (Test-Path $portableExe) { $exeTargets += $portableExe }
+          }
+          .\scripts\sign_windows.ps1 -VerifyOnly -TargetFiles $exeTargets
+
+          # Recompute SHA256SUMS.txt over final signed artifacts
+          Get-FileHash dist_release\* -Algorithm SHA256 | ForEach-Object {
+            "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)"
+          } | Set-Content -Path dist_release\SHA256SUMS.txt -Encoding UTF8
+          Get-ChildItem dist_release\
+
+      - name: Upload signed Windows release artifact (SignPath)
+        if: >-
+          vars.SIGNING_PROVIDER == 'signpath' &&
+          (github.event_name == 'release' || inputs.submit_signpath == true)
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenNDE_Studio_Windows_x64_Signed
+          path: opennde_studio/dist_release/
+
+      - name: Generate GitHub Build Provenance Attestation (SLSA)
+        if: github.event_name == 'release'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "opennde_studio/dist_release/*"
 
       - name: Attach installer assets to GitHub Release
         if: github.event_name == 'release'

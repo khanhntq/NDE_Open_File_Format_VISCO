@@ -23,7 +23,7 @@
 - Đọc & thanh tra thông số kỹ thuật `/Properties` và `/Public/Setup` (hỗ trợ NDE `v3.0` – `v4.4.0`) theo đơn vị thực hành NDT (`mm`, `°`, `MHz`, `m/s`, `dB`, `%`).
 - Hiển thị đồng bộ 4 khung nhìn siêu âm **`A-Scan`, `B-Scan` (gồm `Merged B-Scan`), `C-Scan` và `S-Scan`** kèm lớp phủ biên dạng mối hàn (`V`/`U`) và chế độ xem **hai phía đồng thời (`90° + 270°`)**.
 - **Gộp & nối nhiều file `.nde` mối hàn** (mặc định cùng điểm bắt đầu cho quét đối xứng `90°` & `270°`, chỉnh trực tiếp `Skew (°)` và `Scan Offset (mm)` từng file, hỗ trợ đảo chiều trục quét, nối tiếp nhiều đoạn và kiểm định 100% chuẩn **NDE Open File Format v4.4.0**).
-- Tải bộ cài đặt Windows x64 (`.exe` / Portable `.zip`) tại trang [**GitHub Releases**](https://github.com/khanhntq/NDE_Open_File_Format_VISCO/releases).
+- Tải bộ cài đặt Windows x64 (`.exe` / Portable `.zip`) tại trang [**GitHub Releases**](https://github.com/khanhntq/NDE_Open_File_Format_VISCO/releases) và xem [**Chính sách Ký số & Xác thực Bộ cài (Code Signing Policy)**](CODE_SIGNING.md).
 
 ---
 

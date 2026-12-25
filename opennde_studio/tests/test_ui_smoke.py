@@ -8,13 +8,12 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pyqtgraph as pg
-from PySide6.QtWidgets import QApplication
-
-from opennde_studio.dsp.merge_planner import MergeMode, MergeSegmentConfig
+from opennde_studio.dsp.merge_planner import MergeMode
 from opennde_studio.io.chunked_merger import Hdf5ChunkedMerger, MergeExportOptions
 from opennde_studio.io.sample_generator import generate_dual_sided_weld_demo
 from opennde_studio.ui.about_dialog import AboutDialog
 from opennde_studio.ui.main_window import OpenNdeMainWindow
+from PySide6.QtWidgets import QApplication
 
 
 def _get_app() -> QApplication:
@@ -173,25 +172,38 @@ def test_omnipc_layout_white_bg_vertical_ascan_and_linked_zoom(tmp_path: Path) -
     cx0, cx1 = aw.cscan_view.plot.viewRange()[0]
     assert abs(cx0 - 50.0) < 1.0 and abs(cx1 - 120.0) < 1.0
 
-    # 5. Linked Zoom: B-Scan Y <-> A-Scan Y <-> S-Scan Y
-    aw.bscan_view.plot.setYRange(3.0, 8.0, padding=0.0)
+    # 5. Linked Zoom: B-Scan Y (Sound Path PA in Sectorial Merged mode) <-> A-Scan Y & S-Scan Y (Depth W)
+    scale = aw._bscan_to_depth_factor()
+    assert 0.05 < scale < 1.0  # Active sectorial beam converts Sound Path PA -> TrueDepth W = PA * cos(theta)
+    aw.bscan_view.plot.setYRange(10.0, 22.0, padding=0.0)
     app.processEvents()
     ay0, ay1 = aw.ascan_view.plot.viewRange()[1]
     sy0, sy1 = aw.sscan_view.plot.viewRange()[1]
-    assert abs(min(ay0, ay1) - 3.0) < 0.2 and abs(max(ay0, ay1) - 8.0) < 0.2
-    assert abs(min(sy0, sy1) - 3.0) < 0.5 and abs(max(sy0, sy1) - 8.0) < 0.5
+    assert abs(min(ay0, ay1) - 10.0 * scale) < 0.2 and abs(max(ay0, ay1) - 22.0 * scale) < 0.2
+    assert abs(min(sy0, sy1) - 10.0 * scale) < 0.5 and abs(max(sy0, sy1) - 22.0 * scale) < 0.5
 
     aw.ascan_view.plot.setYRange(4.0, 9.0, padding=0.0)
     app.processEvents()
     by0, by1 = aw.bscan_view.plot.viewRange()[1]
-    assert abs(min(by0, by1) - 4.0) < 0.2 and abs(max(by0, by1) - 9.0) < 0.2
+    assert abs(min(by0, by1) - 4.0 / scale) < 0.3 and abs(max(by0, by1) - 9.0 / scale) < 0.3
 
     aw.sscan_view.plot.setYRange(2.0, 7.0, padding=0.0)
     app.processEvents()
     by0, by1 = aw.bscan_view.plot.viewRange()[1]
     ay0, ay1 = aw.ascan_view.plot.viewRange()[1]
-    assert abs(min(by0, by1) - 2.0) < 0.3 and abs(max(by0, by1) - 7.0) < 0.3
+    assert abs(min(by0, by1) - 2.0 / scale) < 0.4 and abs(max(by0, by1) - 7.0 / scale) < 0.4
     assert abs(min(ay0, ay1) - 2.0) < 0.3 and abs(max(ay0, ay1) - 7.0) < 0.3
+
+    # Toggle Merged B-Scan OFF (Single Beam TrueDepth): B-Scan Y <-> A-Scan Y <-> S-Scan Y is 1:1
+    aw.set_merged_bscan(False)
+    app.processEvents()
+    assert aw._bscan_to_depth_factor() == 1.0
+    aw.bscan_view.plot.setYRange(3.0, 8.0, padding=0.0)
+    app.processEvents()
+    ay0, ay1 = aw.ascan_view.plot.viewRange()[1]
+    assert abs(min(ay0, ay1) - 3.0) < 0.2 and abs(max(ay0, ay1) - 8.0) < 0.2
+    aw.set_merged_bscan(True)
+    app.processEvents()
 
     # 6. Linked Zoom: C-Scan Y (Beam Angle band) narrows S-Scan / B-Scan / A-Scan depth viewport
     aw.cscan_view.plot.setYRange(65.0, 75.0, padding=0.0)
@@ -224,11 +236,12 @@ def test_omnipc_layout_white_bg_vertical_ascan_and_linked_zoom(tmp_path: Path) -
     app.processEvents()
     by0, by1 = aw.bscan_view.plot.viewRange()[1]
     ay0, ay1 = aw.ascan_view.plot.viewRange()[1]
-    # TrueDepth Merged B-Scan accurately covers all angles (45°–75°, ~19.4 mm), NOT squashed to 34+ mm
-    assert max(by0, by1) < 22.0, f"B-Scan depth was squashed by S-Scan aspect-lock padding: {(by0, by1)}"
+    # Sectorial Merged B-Scan Sound Path PA covers ~8.9–27.3 mm, NOT squashed to 50+ mm by S-Scan aspect-lock
+    assert max(by0, by1) < 30.0, f"B-Scan Sound Path was squashed by S-Scan aspect-lock padding: {(by0, by1)}"
     assert max(ay0, ay1) < 12.0, f"A-Scan depth was squashed by S-Scan aspect-lock padding: {(ay0, ay1)}"
 
-    # Real user wheel zoom on S-Scan STILL links smoothly to B-Scan & A-Scan
+    # Real user wheel zoom on S-Scan STILL links smoothly to B-Scan (PA = W/cos) & A-Scan (W)
+    scale_dual = aw._bscan_to_depth_factor()
     aw.sscan_view.plot.plotItem.vb.scaleBy((0.5, 0.5), center=(0.0, 4.0))
     app.processEvents()
     s_target_y = aw.sscan_view.plot.plotItem.vb.state["targetRange"][1]
@@ -236,7 +249,7 @@ def test_omnipc_layout_white_bg_vertical_ascan_and_linked_zoom(tmp_path: Path) -
     exp_y1 = max(exp_y0 + 0.5, float(max(s_target_y)))
     by0_z, by1_z = aw.bscan_view.plot.viewRange()[1]
     ay0_z, ay1_z = aw.ascan_view.plot.viewRange()[1]
-    assert abs(min(by0_z, by1_z) - exp_y0) < 0.25 and abs(max(by0_z, by1_z) - exp_y1) < 0.25
+    assert abs(min(by0_z, by1_z) - exp_y0 / scale_dual) < 0.5 and abs(max(by0_z, by1_z) - exp_y1 / scale_dual) < 0.5
     assert abs(min(ay0_z, ay1_z) - exp_y0) < 0.25 and abs(max(ay0_z, ay1_z) - exp_y1) < 0.25
 
     win.close()

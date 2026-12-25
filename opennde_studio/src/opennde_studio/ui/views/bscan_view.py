@@ -24,6 +24,8 @@ class BScanView(QWidget):
         self._raw_data: np.ndarray | None = None
         self._group_name = ""
         self._merged = True
+        self._y_axis_kind = "depth_mm"
+        self._us_per_mm = 0.0
         self._angle_deg = 0.0
         self._palette_name = "OmniScan Classic (White BG)"
         self._is_bipolar = False
@@ -56,6 +58,9 @@ class BScanView(QWidget):
         self.plot.getAxis("left").setWidth(56)
         self.plot.getAxis("left").enableAutoSIPrefix(False)
         self.plot.getAxis("bottom").enableAutoSIPrefix(False)
+        self.plot.showAxis("right", True)
+        self.plot.getAxis("right").setWidth(46)
+        self.plot.getAxis("right").enableAutoSIPrefix(False)
 
         self.img_item = pg.ImageItem()
         self.plot.addItem(self.img_item)
@@ -74,25 +79,37 @@ class BScanView(QWidget):
         self.plot.scene().sigMouseClicked.connect(self._on_mouse_clicked)
         lay.addWidget(self.plot)
 
+    def _left_axis_label(self) -> str:
+        if self._y_axis_kind == "sound_path_mm":
+            return tr("axis.sound_path_mm")
+        return tr("axis.depth_mm")
+
     def _apply_theme(self, light: bool) -> None:
-        depth_lbl = tr("axis.depth_mm")
+        left_lbl = self._left_axis_label()
+        time_lbl = tr("axis.time_us")
         scan_lbl = tr("axis.scan_mm")
         if light:
             self.plot.setBackground("#FFFFFF")
-            self.plot.setLabel("left", depth_lbl, color="#1B5E20")
+            self.plot.setLabel("left", left_lbl, color="#1B5E20")
+            self.plot.setLabel("right", time_lbl, color="#334155")
             self.plot.setLabel("bottom", scan_lbl, color="#4A148C")
             self.plot.getAxis("left").setPen(pg.mkPen("#2E7D32"))
+            self.plot.getAxis("right").setPen(pg.mkPen("#64748B"))
             self.plot.getAxis("bottom").setPen(pg.mkPen("#5E35B1"))
             self.plot.getAxis("left").setTextPen("#1E293B")
+            self.plot.getAxis("right").setTextPen("#334155")
             self.plot.getAxis("bottom").setTextPen("#1E293B")
             self.scan_cursor.setPen(pg.mkPen("#0055BB", width=1.6))
         else:
             self.plot.setBackground("#000000")
-            self.plot.setLabel("left", depth_lbl, color="#9CE67E")
+            self.plot.setLabel("left", left_lbl, color="#9CE67E")
+            self.plot.setLabel("right", time_lbl, color="#9BB5D2")
             self.plot.setLabel("bottom", scan_lbl, color="#B9A0F8")
             self.plot.getAxis("left").setPen(pg.mkPen("#3DB85C"))
+            self.plot.getAxis("right").setPen(pg.mkPen("#5D7B9B"))
             self.plot.getAxis("bottom").setPen(pg.mkPen("#8C6EE6"))
             self.plot.getAxis("left").setTextPen("#A8E6B8")
+            self.plot.getAxis("right").setTextPen("#9BB5D2")
             self.plot.getAxis("bottom").setTextPen("#C9B8F8")
             self.scan_cursor.setPen(pg.mkPen("#39D0FF", width=1.6))
 
@@ -104,7 +121,10 @@ class BScanView(QWidget):
             self._refresh_header()
 
     def _refresh_header(self) -> None:
-        mode_txt = tr("view.bscan_merged") if self._merged else tr("view.bscan_single", angle=self._angle_deg)
+        if self._merged:
+            mode_txt = tr("view.bscan_merged_sp") if self._y_axis_kind == "sound_path_mm" else tr("view.bscan_merged")
+        else:
+            mode_txt = tr("view.bscan_single", angle=self._angle_deg)
         smooth_tag = tr("view.smooth_tag") if self._video_smooth else ""
         self.title_label.setText(f"B-SCAN  ({self._group_name} — {mode_txt}){smooth_tag}")
         if self._scan_coords_mm.size:
@@ -140,6 +160,8 @@ class BScanView(QWidget):
         group_name: str,
         merged: bool,
         angle_deg: float,
+        y_axis_kind: str = "depth_mm",
+        us_per_mm: float = 0.0,
         is_bipolar: bool = False,
         palette_name: str = "OmniScan Classic (White BG)",
         reset_range: bool = True,
@@ -149,7 +171,15 @@ class BScanView(QWidget):
         self._depth_coords_mm = depth_mm
         self._group_name = group_name
         self._merged = merged
+        self._y_axis_kind = y_axis_kind
+        self._us_per_mm = float(us_per_mm)
         self._angle_deg = angle_deg
+
+        if self._us_per_mm > 0.0:
+            self.plot.showAxis("right", True)
+            self.plot.getAxis("right").setScale(self._us_per_mm)
+        else:
+            self.plot.showAxis("right", False)
 
         self.set_palette(palette_name, is_bipolar=is_bipolar)
         self._refresh_header()

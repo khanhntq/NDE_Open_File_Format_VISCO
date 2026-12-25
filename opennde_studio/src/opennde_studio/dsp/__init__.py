@@ -1,7 +1,15 @@
 """DSP subpackage for scaling, colormaps, gates/C-Scan, S-Scan reconstruction, and weld overlay."""
 
 from .colormaps import PALETTE_REGISTRY, get_lut, get_pg_colormap, is_light_palette
-from .gates import CScanResult, compute_bscan_scaled, compute_cscan_chunked, compute_cscan_index_bounds
+from .gates import (
+    BScanResult,
+    CScanResult,
+    composite_bscan_results,
+    compute_bscan_result,
+    compute_bscan_scaled,
+    compute_cscan_chunked,
+    compute_cscan_index_bounds,
+)
 from .scaling import (
     OmniPcReadout,
     apply_gain_offset_raw,
@@ -21,15 +29,18 @@ from .sscan_reconstruct import (
 from .weld_overlay import WeldOverlayGeometry, compute_weld_overlay
 
 __all__ = [
+    "PALETTE_REGISTRY",
+    "BScanResult",
     "CScanResult",
     "OmniPcReadout",
-    "PALETTE_REGISTRY",
     "SScanImage",
     "SScanReconstructor",
     "WeldOverlayGeometry",
     "anisotropic_diffusion_peak_preserving",
     "apply_gain_offset_raw",
+    "composite_bscan_results",
     "composite_sscan_images",
+    "compute_bscan_result",
     "compute_bscan_scaled",
     "compute_cscan_chunked",
     "compute_cscan_index_bounds",
