@@ -52,6 +52,7 @@ def test_upgrade_42_missing_datamapping_id_to_valid_44(tmp_path: Path) -> None:
         assert up_props["file"]["formatVersion"] == "4.4.0"
         assert up_props["file"]["creationFormatVersion"] == "4.2.0"
         assert up_props["file"]["modifiedByAppName"] == "OpenNDE Studio"
+        assert up_props["file"]["modifiedByAppCompany"] == "VISCO"
 
 
 def test_legacy_v33_file_read_and_upgrade_to_44(tmp_path: Path) -> None:

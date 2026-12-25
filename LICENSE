@@ -1,6 +1,10 @@
 MIT License
 
+Original work (NDE Open File Format specification, documentation, and JSON Schemas):
 Copyright (c) 2025 Evident
+
+Fork modifications and OpenNDE Studio software:
+Copyright (c) 2026 Vietnam Inspection Solutions Co., Ltd. (VISCO) - https://visco.com.vn
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

@@ -1,16 +1,17 @@
 [build-system]
-requires = ["setuptools>=68.0", "wheel"]
+requires = ["setuptools>=77.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "opennde-studio"
 version = "1.1.0"
-description = "OpenNDE Studio — Windows NDT Data Inspection & Multi-Pass Weld File Merge Suite (Evident NDE v4.4.0)"
+description = "OpenNDE Studio by VISCO — Windows NDT Data Inspection & Multi-Pass/Dual-Sided Weld Merge Suite (NDE Open File Format v4.4.0)"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
+license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.md"]
 authors = [
-  { name = "OpenNDE Studio Contributors" }
+  { name = "Vietnam Inspection Solutions Co., Ltd. (VISCO)", email = "info@visco.com.vn" }
 ]
 dependencies = [
   "PySide6>=6.7.0",
@@ -21,6 +22,12 @@ dependencies = [
   "fastjsonschema>=2.20.0",
   "Pillow>=10.0.0",
 ]
+
+[project.urls]
+Homepage = "https://visco.com.vn"
+Repository = "https://github.com/khanhntq/NDE_Open_File_Format_VISCO"
+Upstream = "https://github.com/Evident-Industrial/NDE_Open_File_Format"
+Documentation = "https://ndeformat.com/"
 
 [project.optional-dependencies]
 dev = [

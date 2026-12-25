@@ -1,0 +1,60 @@
+NOTICE & ATTRIBUTION
+====================
+
+1. Upstream Fork Attribution (Evident NDE Open File Format)
+-----------------------------------------------------------
+This repository (khanhntq/NDE_Open_File_Format_VISCO) is an independent fork of
+the official NDE Open File Format repository published by Evident:
+
+  Upstream repository : https://github.com/Evident-Industrial/NDE_Open_File_Format
+  Official docs       : https://ndeformat.com/
+  Upstream copyright  : Copyright (c) 2025 Evident
+  Upstream license    : MIT License (preserved in LICENSE)
+
+The NDE Open File Format specification, documentation (`site/`), and JSON
+Schemas (`schemas/`, including Properties-Schema-4.4.0.json and
+Setup-Schema-4.4.0.json) originate from Evident under the MIT License.
+Additional documentation hook code in `site/overrides/hooks/shortcodes.py`
+carries Copyright (c) 2016-2024 Martin Donath (MIT License).
+
+2. OpenNDE Studio & Fork Maintainer (VISCO)
+-------------------------------------------
+The Windows desktop application `OpenNDE Studio` (`opennde_studio/`) and fork
+additions are developed and maintained by:
+
+  Vietnam Inspection Solutions Co., Ltd. (VISCO)
+  Công ty TNHH Giải pháp Kiểm định Việt Nam (VISCO)
+  Website : https://visco.com.vn
+  Email   : info@visco.com.vn
+  Address : 60 Vong Thi Street, Tay Ho District, Hanoi, Vietnam
+
+Copyright (c) 2026 Vietnam Inspection Solutions Co., Ltd. (VISCO).
+Licensed under the MIT License (see LICENSE).
+
+3. Independence & Trademark Notice
+----------------------------------
+OpenNDE Studio is an independent open-source software project developed by
+VISCO based on the publicly documented, MIT-licensed NDE Open File Format
+specification. OpenNDE Studio is NOT an official Evident software product and
+is not affiliated with, sponsored by, or endorsed by Evident Corporation.
+
+Evident®, OmniScan™, OmniPC™, WeldSight™, MXU™, PipeWIZARD™, AeroView™,
+NORTEC™, and UNIS™ are trademarks or registered trademarks of Evident
+Corporation or its affiliates. All trademarks are referenced solely for
+descriptive interoperability and file-format compatibility.
+
+Note on `.nde` `/Private` Group Compatibility:
+As documented in the official NDE Open File Format FAQ, proprietary data under
+`/Private` is undocumented and specific to individual instruments/applications.
+OpenNDE Studio operates strictly on the documented open `/Properties` and
+`/Public` sections and offers an optional pass-through copy of existing
+`/Private` groups without reverse-engineering or claiming official compatibility
+with proprietary Evident software.
+
+4. Third-Party Open-Source Software (Windows Binary Distributions)
+------------------------------------------------------------------
+Prebuilt Windows distributions of OpenNDE Studio bundle open-source libraries
+under their respective licenses — notably Qt for Python (PySide6 / Qt 6) under
+the GNU LGPL v3, packaged as dynamically replaceable shared libraries in onedir
+layout. See `opennde_studio/THIRD_PARTY_LICENSES.md` for complete license texts,
+attribution notices, and LGPL v3 relinking/source instructions.

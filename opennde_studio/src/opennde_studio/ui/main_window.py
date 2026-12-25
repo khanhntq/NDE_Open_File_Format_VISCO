@@ -17,10 +17,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from opennde_studio import __app_name__, __version__
+from opennde_studio import __app_name__, __company__, __nde_target_version__, __version__
 from opennde_studio.dsp.scaling import OmniPcReadout
 from opennde_studio.io.hdf5_reader import NdeFileReader
 from opennde_studio.io.sample_generator import generate_multipass_weld_demo
+from opennde_studio.ui.about_dialog import AboutDialog
 from opennde_studio.ui.inspector_dock import SetupInspectorWidget
 from opennde_studio.ui.merge.merge_workspace import MergeWorkspace
 from opennde_studio.ui.readout_strip import OmniPcReadoutStrip
@@ -29,11 +30,13 @@ from opennde_studio.ui.views.analysis_workspace import AnalysisWorkspace
 
 
 class OpenNdeMainWindow(QMainWindow):
-    """Top-level desktop window for OpenNDE Studio (Windows 10/11)."""
+    """Top-level desktop window for OpenNDE Studio by VISCO (Windows 10/11)."""
 
     def __init__(self, initial_file: Path | None = None) -> None:
         super().__init__()
-        self.setWindowTitle(f"{__app_name__} v{__version__} — Evident NDE v4.4.0 Suite")
+        self.setWindowTitle(
+            f"{__app_name__} v{__version__} by {__company__} — NDE Open File Format v{__nde_target_version__}"
+        )
         self.resize(1460, 860)
 
         self._active_reader: NdeFileReader | None = None
@@ -46,8 +49,8 @@ class OpenNdeMainWindow(QMainWindow):
             self.open_nde_file(initial_file)
         else:
             self.statusBar().showMessage(
-                "Sẵn sàng — Bấm 'Open .nde' để mở file Evident .nde, 'Load Demo Weld' để xem mẫu mối hàn PAUT+TOFD, "
-                "hoặc chọn tab 'Merge Files' để nối nhiều lần quét."
+                "Sẵn sàng — Bấm 'Open .nde' để mở file NDE Open File Format (.nde), 'Load Demo Weld' để xem mẫu mối hàn PAUT+TOFD, "
+                "hoặc chọn tab 'Merge Files' để gộp file (VISCO • visco.com.vn)."
             )
 
     def _build_ui(self) -> None:
@@ -100,6 +103,7 @@ class OpenNdeMainWindow(QMainWindow):
         self.ribbon.weld_overlay_toggled.connect(self.analysis_workspace.set_weld_overlay_visible)
         self.ribbon.cscan_mode_changed.connect(self.analysis_workspace.set_cscan_mode)
         self.ribbon.inspector_toggled.connect(self.inspector.setVisible)
+        self.ribbon.about_requested.connect(self.show_about_dialog)
         self.ribbon.gate_a_changed.connect(self.analysis_workspace.set_gate_a)
 
         self.analysis_workspace.readout_updated.connect(self._on_readout_updated)
@@ -107,6 +111,10 @@ class OpenNdeMainWindow(QMainWindow):
 
         self.merge_workspace.status_message.connect(self.statusBar().showMessage)
         self.merge_workspace.open_merged_file_requested.connect(self._open_merged_in_analysis)
+
+    def show_about_dialog(self) -> None:
+        dlg = AboutDialog(self)
+        dlg.exec()
 
     def open_nde_file(self, path: str | Path) -> None:
         file_path = Path(path)
@@ -121,7 +129,7 @@ class OpenNdeMainWindow(QMainWindow):
             self._active_reader.close()
         self._active_reader = new_reader
 
-        self.setWindowTitle(f"{__app_name__} — [{doc.file_path.name}]")
+        self.setWindowTitle(f"{__app_name__} by {__company__} — [{doc.file_path.name}]")
         self.ribbon.set_validation_badge(
             doc.detected_version, doc.validation.is_valid_44, doc.has_private_group
         )
@@ -156,9 +164,9 @@ class OpenNdeMainWindow(QMainWindow):
     def _on_open_file_dialog(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(
             self,
-            "Mở file dữ liệu Evident .nde",
+            "Mở file dữ liệu NDE Open File Format (.nde)",
             "",
-            "Evident NDE Files (*.nde *.h5);;All Files (*)",
+            "NDE Open File Format (*.nde *.h5);;All Files (*)",
         )
         if path_str:
             self.open_nde_file(Path(path_str))
