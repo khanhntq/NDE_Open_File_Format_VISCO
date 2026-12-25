@@ -10,7 +10,13 @@ from .scaling import (
     fold_depth,
     scale_values,
 )
-from .sscan_reconstruct import SScanImage, SScanReconstructor
+from .sscan_reconstruct import (
+    SScanImage,
+    SScanReconstructor,
+    composite_sscan_images,
+    skew_flips_v_axis,
+    skew_sign_for_angle,
+)
 from .weld_overlay import WeldOverlayGeometry, compute_weld_overlay
 
 __all__ = [
@@ -21,6 +27,7 @@ __all__ = [
     "SScanReconstructor",
     "WeldOverlayGeometry",
     "apply_gain_offset_raw",
+    "composite_sscan_images",
     "compute_bscan_scaled",
     "compute_cscan_chunked",
     "compute_gate_readout",
@@ -30,4 +37,6 @@ __all__ = [
     "get_lut",
     "get_pg_colormap",
     "scale_values",
+    "skew_flips_v_axis",
+    "skew_sign_for_angle",
 ]

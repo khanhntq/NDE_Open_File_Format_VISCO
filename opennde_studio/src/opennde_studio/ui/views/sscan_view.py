@@ -1,4 +1,4 @@
-"""OmniPC-style PAUT S-Scan (Sectorial / End-View) viewport with weld bevel overlay & skip legs."""
+"""OmniPC-style PAUT S-Scan (Sectorial / End-View) viewport supporting Single & Dual-Sided (90°+270°) fans."""
 
 from __future__ import annotations
 
@@ -8,20 +8,26 @@ from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from opennde_studio.dsp.colormaps import get_lut
-from opennde_studio.dsp.sscan_reconstruct import SScanImage, SScanReconstructor
+from opennde_studio.dsp.sscan_reconstruct import (
+    SScanImage,
+    SScanReconstructor,
+    composite_sscan_images,
+    skew_sign_for_angle,
+)
 from opennde_studio.dsp.weld_overlay import WeldOverlayGeometry
 
 
 class SScanView(QWidget):
-    """Sectorial/Linear S-Scan fan view with interactive angle selection and weld bevel overlay."""
+    """Sectorial/Linear S-Scan fan view with single or dual-sided (90° + 270°) weld bevel overlay."""
 
     beam_clicked = Signal(int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._reconstructor: SScanReconstructor | None = None
+        self._reconstructors: list[SScanReconstructor] = []
         self._overlay_items: list[pg.GraphicsObject] = []
         self._fan_items: list[pg.GraphicsObject] = []
+        self._ray_items: list[pg.PlotDataItem] = []
         self._show_weld_overlay = True
         self._build_ui()
 
@@ -46,7 +52,7 @@ class SScanView(QWidget):
         self.plot = pg.PlotWidget()
         self.plot.setBackground("#000000")
         self.plot.showGrid(x=True, y=True, alpha=0.18)
-        self.plot.invertY(True)  # Depth W increases downward from specimen top surface (0 mm)
+        self.plot.invertY(True)
         self.plot.setAspectLocked(True, ratio=1.0)
         self.plot.setLabel("left", "Depth W (mm)", color="#9CE67E")
         self.plot.setLabel("bottom", "Index V — Weld Center = 0 (mm)", color="#B9A0F8")
@@ -62,15 +68,10 @@ class SScanView(QWidget):
         self.img_item.setLevels((0.0, 100.0))
         self.plot.addItem(self.img_item)
 
-        # Active beam angle cursor ray
-        self.active_ray_item = self.plot.plot(pen=pg.mkPen("#39D0FF", width=1.6))
-
-        # Click handler to pick beam angle directly inside S-Scan fan
         self.plot.scene().sigMouseClicked.connect(self._on_mouse_clicked)
         lay.addWidget(self.plot)
 
     def set_palette(self, palette_name: str) -> None:
-        # Use dark variant on S-Scan black canvas if classic white is chosen so the fan blends cleanly
         lut_name = "OmniScan Dark" if palette_name == "OmniScan Classic (White BG)" else palette_name
         self.img_item.setLookupTable(get_lut(lut_name))
 
@@ -87,23 +88,41 @@ class SScanView(QWidget):
         group_name: str,
         modality_label: str,
     ) -> None:
-        self._reconstructor = reconstructor
-        self.title_label.setText(f"S-SCAN  ({group_name} — {modality_label})")
+        self.configure_multi_geometry(
+            [reconstructor],
+            overlay,
+            title_text=f"S-SCAN  ({group_name} — {modality_label})",
+        )
+
+    def configure_multi_geometry(
+        self,
+        reconstructors: list[SScanReconstructor],
+        overlay: WeldOverlayGeometry,
+        *,
+        title_text: str,
+    ) -> None:
+        self._reconstructors = list(reconstructors)
+        self.title_label.setText(title_text)
         self.info_label.setText(f"Plate T={overlay.thickness_mm:.1f} mm")
 
-        # Clear old fan outline & weld overlay items
-        for item in self._fan_items + self._overlay_items:
+        for item in self._fan_items + self._overlay_items + self._ray_items:
             self.plot.removeItem(item)
         self._fan_items.clear()
         self._overlay_items.clear()
+        self._ray_items.clear()
 
-        # Draw acoustic fan boundary frame
-        fan_pen = pg.mkPen("#4E6E94", width=1.0)
-        for rv, rw in reconstructor.fan_boundary_polylines_mm():
-            line = self.plot.plot(rv, rw, pen=fan_pen)
-            self._fan_items.append(line)
+        fan_colors = ["#4E7EB5", "#B5784E", "#4EB58C", "#A062C4"]
+        ray_colors = ["#39D0FF", "#FFA839", "#34D399", "#D67BFF"]
 
-        # Draw specimen surface (w = 0) & skip depths (1T, 2T, 3T)
+        for idx, recon in enumerate(self._reconstructors):
+            fan_pen = pg.mkPen(fan_colors[idx % len(fan_colors)], width=1.1)
+            for rv, rw in recon.fan_boundary_polylines_mm():
+                line = self.plot.plot(rv, rw, pen=fan_pen)
+                self._fan_items.append(line)
+            ray_item = self.plot.plot(pen=pg.mkPen(ray_colors[idx % len(ray_colors)], width=1.5))
+            self._ray_items.append(ray_item)
+
+        # Specimen top surface & skip depth lines
         top_line = pg.InfiniteLine(pos=0.0, angle=0, pen=pg.mkPen("#94B3D6", width=1.2))
         self.plot.addItem(top_line)
         self._overlay_items.append(top_line)
@@ -118,7 +137,6 @@ class SScanView(QWidget):
             self.plot.addItem(skip_line)
             self._overlay_items.append(skip_line)
 
-        # Draw Leg 1 weld bevel (crisp white dashed) & mirrored Leg 2 bevel (subtle dashed)
         bevel_pen_1 = pg.mkPen("#FFFFFF", width=1.6, style=Qt.PenStyle.DashLine)
         bevel_pen_2 = pg.mkPen("#9BB5D2", width=1.1, style=Qt.PenStyle.DotLine)
         center_pen = pg.mkPen("#6C8CAE", width=1.0, style=Qt.PenStyle.DashDotLine)
@@ -126,46 +144,59 @@ class SScanView(QWidget):
 
         for i, (xv, xw) in enumerate(overlay.bevel_polylines_leg1):
             pen = center_pen if i == len(overlay.bevel_polylines_leg1) - 1 else bevel_pen_1
-            item = self.plot.plot(xv, xw, pen=pen)
-            self._overlay_items.append(item)
+            self._overlay_items.append(self.plot.plot(xv, xw, pen=pen))
 
         for i, (xv, xw) in enumerate(overlay.bevel_polylines_leg2):
             pen = center_pen if i == len(overlay.bevel_polylines_leg2) - 1 else bevel_pen_2
-            item = self.plot.plot(xv, xw, pen=pen)
-            self._overlay_items.append(item)
+            self._overlay_items.append(self.plot.plot(xv, xw, pen=pen))
 
         for xv, xw in overlay.cap_polylines:
-            item = self.plot.plot(xv, xw, pen=bevel_pen_1)
-            self._overlay_items.append(item)
+            self._overlay_items.append(self.plot.plot(xv, xw, pen=bevel_pen_1))
 
         for xv, xw in overlay.haz_polylines:
-            item = self.plot.plot(xv, xw, pen=haz_pen)
-            self._overlay_items.append(item)
+            self._overlay_items.append(self.plot.plot(xv, xw, pen=haz_pen))
 
         self.set_weld_overlay_visible(self._show_weld_overlay)
-        self.plot.setXRange(reconstructor.v_min_mm, reconstructor.v_max_mm, padding=0.04)
-        self.plot.setYRange(reconstructor.w_min_mm - 3.0, reconstructor.w_max_mm, padding=0.02)
+        if self._reconstructors:
+            v_min = min(r.v_min_mm for r in self._reconstructors)
+            v_max = max(r.v_max_mm for r in self._reconstructors)
+            w_min = min(r.w_min_mm for r in self._reconstructors)
+            w_max = max(r.w_max_mm for r in self._reconstructors)
+            self.plot.setXRange(v_min, v_max, padding=0.04)
+            self.plot.setYRange(w_min - 3.0, w_max, padding=0.02)
 
     def update_sscan(self, sscan: SScanImage, active_beam_idx: int) -> None:
-        # Replace NaN outside acoustic fan with 0 so transparent/black background renders smoothly
-        clean = np.nan_to_num(sscan.image, nan=0.0)
+        self.update_multi_sscan([sscan], [active_beam_idx])
+
+    def update_multi_sscan(
+        self,
+        images: list[SScanImage],
+        active_beam_indices: list[int],
+    ) -> None:
+        if not images:
+            self.img_item.clear()
+            return
+        comp = composite_sscan_images(images)
+        clean = np.nan_to_num(comp.image, nan=0.0)
         self.img_item.setImage(clean, autoLevels=False)
         self.img_item.setRect(
             QRectF(
-                sscan.v_min_mm,
-                sscan.w_min_mm,
-                sscan.v_max_mm - sscan.v_min_mm,
-                sscan.w_max_mm - sscan.w_min_mm,
+                comp.v_min_mm,
+                comp.w_min_mm,
+                comp.v_max_mm - comp.v_min_mm,
+                comp.w_max_mm - comp.w_min_mm,
             )
         )
-        if self._reconstructor is not None and self._reconstructor.enabled:
-            rv, rw = self._reconstructor.beam_ray_polyline_mm(active_beam_idx)
-            self.active_ray_item.setData(rv, rw)
-        else:
-            self.active_ray_item.setData([], [])
+        for idx, ray_item in enumerate(self._ray_items):
+            if idx < len(self._reconstructors) and self._reconstructors[idx].enabled:
+                b_idx = active_beam_indices[idx] if idx < len(active_beam_indices) else 0
+                rv, rw = self._reconstructors[idx].beam_ray_polyline_mm(b_idx)
+                ray_item.setData(rv, rw)
+            else:
+                ray_item.setData([], [])
 
     def _on_mouse_clicked(self, event) -> None:
-        if self._reconstructor is None or not self._reconstructor.enabled:
+        if not self._reconstructors or not self._reconstructors[0].enabled:
             return
         if not self.plot.sceneBoundingRect().contains(event.scenePos()):
             return
@@ -173,12 +204,11 @@ class SScanView(QWidget):
         v_click, w_click = float(pt.x()), float(pt.y())
         if w_click <= 0.5:
             return
-        # Find nearest beam angle to clicked point
-        beams = self._reconstructor.beams
+        beams = self._reconstructors[0].beams
         best_idx = 0
         best_err = 1e9
         for idx, b in enumerate(beams):
-            sign = -1.0 if (180.0 < (b.skew_angle % 360.0) < 360.0) else 1.0
+            sign = skew_sign_for_angle(b.skew_angle)
             v0 = b.v_offset * 1000.0
             ang_click = float(np.rad2deg(np.arctan2((v_click - v0) * sign, w_click)))
             err = abs(ang_click - b.refracted_angle)

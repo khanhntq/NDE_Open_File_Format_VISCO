@@ -125,10 +125,25 @@ class OpenNdeMainWindow(QMainWindow):
         self.ribbon.set_validation_badge(
             doc.detected_version, doc.validation.is_valid_44, doc.has_private_group
         )
-        self.ribbon.set_groups([f"GR-{g.group_id + 1}: {g.name}" for g in doc.groups])
+        dual_groups = self.analysis_workspace.find_dual_sided_paut_groups(doc)
+        self._has_dual_combined_entry = len(dual_groups) >= 2
+        group_labels: list[str] = []
+        if self._has_dual_combined_entry:
+            skews_lbl = " + ".join(
+                f"{g.primary_ascan_dataset.beam_dimension.beams[0].skew_angle:.0f}°"
+                for g in dual_groups
+                if g.primary_ascan_dataset and g.primary_ascan_dataset.beam_dimension
+            )
+            group_labels.append(f"DUAL-SIDED ({skews_lbl})")
+        group_labels.extend(f"GR-{g.group_id + 1}: {g.name}" for g in doc.groups)
+        self.ribbon.set_groups(group_labels)
         self.inspector.load_document(doc)
 
-        g_start_us, g_len_us, g_thr = self.analysis_workspace.load_reader(new_reader, group_index=0)
+        g_start_us, g_len_us, g_thr = self.analysis_workspace.load_reader(
+            new_reader,
+            group_index=0,
+            dual_sided_combined=self._has_dual_combined_entry,
+        )
         self.ribbon.set_gate_a_values(g_start_us, g_len_us, g_thr)
 
     def load_demo_weld(self) -> None:
@@ -155,7 +170,13 @@ class OpenNdeMainWindow(QMainWindow):
     def _on_group_changed(self, idx: int) -> None:
         if idx < 0 or self._active_reader is None:
             return
-        g_start_us, g_len_us, g_thr = self.analysis_workspace.select_group(idx)
+        if getattr(self, "_has_dual_combined_entry", False):
+            if idx == 0:
+                g_start_us, g_len_us, g_thr = self.analysis_workspace.select_dual_sided_combined()
+            else:
+                g_start_us, g_len_us, g_thr = self.analysis_workspace.select_group(idx - 1)
+        else:
+            g_start_us, g_len_us, g_thr = self.analysis_workspace.select_group(idx)
         self.ribbon.set_gate_a_values(g_start_us, g_len_us, g_thr)
 
     def _on_palette_changed(self, palette_name: str) -> None:

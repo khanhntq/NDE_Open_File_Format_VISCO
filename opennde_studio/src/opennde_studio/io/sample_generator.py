@@ -64,6 +64,7 @@ def build_paut_weld_setup_44(
     velocity: float = 3240.0,
     thickness: float = 0.025,
     probe_v_offset: float = -0.038,
+    skew_angle: float = 90.0,
     gain_db: float = 28.5,
     include_tofd_group: bool = True,
     format_version: str = "4.4.0",
@@ -71,6 +72,7 @@ def build_paut_weld_setup_44(
     """Build valid Evident Properties + Setup dicts for a PAUT (+ optional TOFD) weld scan."""
     angles = np.linspace(angle_start, angle_stop, num_angles)
     angle_step = float(angles[1] - angles[0]) if num_angles > 1 else 1.0
+    skew_sign = -1.0 if (180.0 < (skew_angle % 360.0) < 360.0) else 1.0
 
     # Dataset beam descriptors (for /Public/Groups/0/Datasets/0-AScanAmplitude)
     ds_beams: list[dict[str, Any]] = []
@@ -78,12 +80,12 @@ def build_paut_weld_setup_44(
     for idx, ang in enumerate(angles):
         ang_f = round(float(ang), 4)
         # Realistic exit point shift along wedge face as refracted angle increases
-        v_exit = float(probe_v_offset + 0.00018 * (ang_f - 55.0))
+        v_exit = float(probe_v_offset + skew_sign * 0.00018 * (ang_f - 55.0))
         ds_beams.append(
             {
                 "id": idx,
                 "velocity": velocity,
-                "skewAngle": 90.0,
+                "skewAngle": skew_angle,
                 "refractedAngle": ang_f,
                 "uCoordinateOffset": 0.0,
                 "vCoordinateOffset": v_exit,
@@ -93,7 +95,7 @@ def build_paut_weld_setup_44(
         proc_beams.append(
             {
                 "id": idx,
-                "skewAngle": 90.0,
+                "skewAngle": skew_angle,
                 "refractedAngle": ang_f,
                 "beamDelay": 1.45e-5,
                 "ascanStart": us_offset,
@@ -308,7 +310,7 @@ def build_paut_weld_setup_44(
                 "surfaceId": 0,
                 "uCoordinateOffset": 0.0,
                 "vCoordinateOffset": probe_v_offset,
-                "skewAngle": 90.0,
+                "skewAngle": skew_angle,
             },
         }
     ]
@@ -602,10 +604,14 @@ def simulate_paut_weld_arrays(
 
     # Precompute physical (v, w) per beam & sample along 1st leg and 2nd leg
     angles_rad = np.deg2rad([b["refractedAngle"] for b in beams])[:, None]  # (B, 1)
+    skew_signs = np.array(
+        [-1.0 if (180.0 < (float(b.get("skewAngle", 90.0)) % 360.0) < 360.0) else 1.0 for b in beams],
+        dtype=np.float64,
+    )[:, None]
     v_exits = np.array([b["vCoordinateOffset"] for b in beams], dtype=np.float64)[:, None]
     velocities = np.array([b["velocity"] for b in beams], dtype=np.float64)[:, None]
     sound_path = 0.5 * velocities * t_coords[None, :]  # (B, S) in meters
-    v_pos = v_exits + sound_path * np.sin(angles_rad)
+    v_pos = v_exits + skew_signs * sound_path * np.sin(angles_rad)
     w_raw = sound_path * np.cos(angles_rad)  # unfolded depth (0..2T+)
     # Folded depth for reflections at backwall T
     w_folded = np.where(w_raw <= thickness, w_raw, np.abs(2.0 * thickness - w_raw))
@@ -618,7 +624,7 @@ def simulate_paut_weld_arrays(
     ).astype(np.float32)
     cap_geom = (
         14.0
-        * np.exp(-0.5 * ((v_pos - 0.008) / 0.0030) ** 2)
+        * np.exp(-0.5 * ((v_pos - skew_signs * 0.008) / 0.0030) ** 2)
         * np.exp(-0.5 * ((w_raw - 2.0 * thickness) / 0.0015) ** 2)
     ).astype(np.float32)
     amp_pct += (root_geom + cap_geom)[None, :, :]
@@ -889,3 +895,87 @@ def generate_multipass_weld_demo(output_dir: str | Path) -> dict[str, Path]:
     )
 
     return {"master": master_path, "pass1": pass1_path, "pass2": pass2_path}
+
+
+def generate_dual_sided_weld_demo(output_dir: str | Path) -> dict[str, Path]:
+    """Generate a realistic Dual-Sided (Skew 90° & Skew 270°) butt-weld inspection pair.
+
+    Both files start at the exact same weld origin (0.0 mm -> 600.0 mm, 301 steps @ 2 mm):
+    - side_a: Left-side scan (Skew 90°, vOffset = -38 mm) revealing right-bevel LOF + root crack.
+    - side_b: Right-side scan (Skew 270°, vOffset = +38 mm) revealing left-bevel LOF + root crack.
+    """
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    u_res = 0.002
+    n_u = 301  # 0 .. 600 mm
+
+    flaws_side_a = [
+        # Lack of fusion on right bevel (+V), strongly reflective from Skew 90° probe
+        FlawSpec(0.140, 0.230, v_center=0.006, w_depth=0.0145, amplitude_pct=102.0, label="LOF-RightBevel"),
+        # Root crack at bottom center, visible from BOTH sides
+        FlawSpec(0.285, 0.345, v_center=0.000, w_depth=0.0235, amplitude_pct=110.0, label="Root-Crack"),
+        # Mid-wall inclusion seen clearly from Side A
+        FlawSpec(0.450, 0.515, v_center=0.005, w_depth=0.0160, amplitude_pct=88.0, label="Slag-A"),
+    ]
+    flaws_side_b = [
+        # Lack of fusion on left bevel (-V), strongly reflective from Skew 270° probe
+        FlawSpec(0.160, 0.245, v_center=-0.006, w_depth=0.0135, amplitude_pct=98.0, label="LOF-LeftBevel"),
+        # Same root crack seen from opposite 270° side
+        FlawSpec(0.285, 0.345, v_center=0.000, w_depth=0.0235, amplitude_pct=106.0, label="Root-Crack"),
+        # Upper-bevel planar flaw near end of weld seen from Side B
+        FlawSpec(0.410, 0.475, v_center=-0.008, w_depth=0.0095, amplitude_pct=95.0, label="LOF-UpperLeft"),
+    ]
+
+    props_a, setup_a = build_paut_weld_setup_44(
+        u_quantity=n_u,
+        u_resolution=u_res,
+        u_offset=0.0,
+        probe_v_offset=-0.038,
+        skew_angle=90.0,
+        include_tofd_group=False,
+        format_version="4.2.0",
+    )
+    setup_a["groups"][0]["name"] = "PA1-Left"
+    for p in setup_a["groups"][0]["processes"]:
+        p.pop("dataMappingId", None)
+    amp_a, st_a, _, _ = simulate_paut_weld_arrays(setup_a, flaws=flaws_side_a, seed=90)
+    side_a_path = write_nde_file(
+        out / "Weld_SideA_Skew90.nde",
+        props_a,
+        setup_a,
+        {
+            "/Public/Groups/0/Datasets/0-AScanAmplitude": amp_a,
+            "/Public/Groups/0/Datasets/1-AScanStatus": st_a,
+        },
+        include_sample_private=True,
+        validate=False,
+    )
+
+    props_b, setup_b = build_paut_weld_setup_44(
+        u_quantity=n_u,
+        u_resolution=u_res,
+        u_offset=0.0,
+        probe_v_offset=+0.038,
+        skew_angle=270.0,
+        include_tofd_group=False,
+        format_version="4.2.0",
+    )
+    setup_b["groups"][0]["name"] = "PA1-Right"
+    for p in setup_b["groups"][0]["processes"]:
+        p.pop("dataMappingId", None)
+    amp_b, st_b, _, _ = simulate_paut_weld_arrays(setup_b, flaws=flaws_side_b, seed=270)
+    side_b_path = write_nde_file(
+        out / "Weld_SideB_Skew270.nde",
+        props_b,
+        setup_b,
+        {
+            "/Public/Groups/0/Datasets/0-AScanAmplitude": amp_b,
+            "/Public/Groups/0/Datasets/1-AScanStatus": st_b,
+        },
+        include_sample_private=True,
+        validate=False,
+    )
+
+    return {"side_a": side_a_path, "side_b": side_b_path}
+
