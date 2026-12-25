@@ -7,8 +7,9 @@
 
 **OpenNDE Studio** là phần mềm phân tích dữ liệu kiểm tra không phá hủy (NDT) và **gộp/nối nhiều file dữ liệu quét mối hàn (`.nde`)** cho Windows 10/11 (64-bit), tuân thủ chuẩn mở **NDE Open File Format v4.4.0** với giao diện trực quan lấy cảm hứng từ phong cách phân tích siêu âm công nghiệp hiện đại.
 
-## Tính năng chính (v1.3.0)
+## Tính năng chính (v1.4.0)
 
+- **Chuyển đổi Uncorrected C-Scan ↔ Corrected C-Scan (Chiếu trục Index V)**: Mặc định hiển thị **Uncorrected C-Scan** (theo góc tia / VPA); nút **`Corrected C-Scan: TẮT / BẬT`** ngay cạnh `Merged B-Scan` trong menu `Hiển thị` chiếu toàn bộ Gate A về đúng tọa độ khoảng cách theo **Trục Index V (mm)** so với tâm mối hàn (`V = 0`), vẽ trực tiếp lớp phủ tâm/mép mối hàn/HAZ, hỗ trợ cả **Sectorial**, **Linear góc nghiêng**, **Dual-Sided 90° + 270°** và liên kết Zoom **1:1** với trục X của S-Scan.
 - **Song ngữ trực tiếp Tiếng Việt / English (`VI / EN`)**: Chuyển đổi tức thì toàn bộ giao diện (Ribbon, Thanh tra thông số, Cột chỉ số số học, 4 màn hình A/B/C/S, Không gian Gộp File, Thanh trạng thái và Hộp thoại Giới thiệu) mà không làm mất file đang mở hay trạng thái Zoom.
 - **Làm mịn bản đồ nhiệt Anisotropic Diffusion bảo toàn đỉnh (`Video Smooth`)**: Nút bật/tắt `Video Smooth` trong menu `Hiển thị` (`Display`) sử dụng thuật toán Perona–Malik 8 hướng trên **B-Scan, C-Scan và S-Scan** để làm mượt hình ảnh dễ quan sát, đồng thời **bảo toàn tuyệt đối các đỉnh biên độ cao nhất** và **giữ nguyên 100% dạng sóng A-Scan gốc**.
 - **Hỗ trợ trọn vẹn nhóm PAUT Linear & Sectorial + 4D Raster**: Tự động nhận diện nhóm Linear (góc khúc xạ không đổi) trên **C-Scan** (`Index V (mm)` / `Offset U (mm)` / `Beam #`), căn chỉnh **Merged B-Scan** về trục độ sâu thực **TrueDepth (mm)** kèm lọc khung mất tín hiệu (`AScanStatus`), và tái tạo **S-Scan Linear** song song chính xác theo từng tia.
@@ -47,7 +48,7 @@ pytest -v
 ```powershell
 cd opennde_studio
 pyinstaller --clean --noconfirm build_windows.spec
-# Tạo bộ cài đặt OpenNDE_Studio_Setup_v1.3.0_x64.exe bằng Inno Setup:
+# Tạo bộ cài đặt OpenNDE_Studio_Setup_v1.4.0_x64.exe bằng Inno Setup:
 iscc installer\opennde_studio.iss
 ```
 
