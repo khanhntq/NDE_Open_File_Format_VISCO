@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+import time
+
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from opennde_studio.dsp.colormaps import get_lut, is_light_palette
-from opennde_studio.dsp.smoothing import anisotropic_diffusion_peak_preserving
+from opennde_studio.dsp.interpolation import (
+    DEFAULT_SMOOTH_MODEL,
+    SMOOTH_MODEL_BSPLINE,
+    compute_viewport_resample_grid,
+    normalize_smooth_model,
+    resample_2d_bicubic,
+)
 from opennde_studio.i18n import i18n, tr
 
 
@@ -30,7 +38,16 @@ class BScanView(QWidget):
         self._palette_name = "OmniScan Classic (White BG)"
         self._is_bipolar = False
         self._video_smooth = True
+        self._smooth_model = DEFAULT_SMOOTH_MODEL
+        self._prepared_raw: np.ndarray | None = None
         self._full_bounds: tuple[float, float, float, float] | None = None
+        self._updating_image = False
+        self._last_render_key: tuple[object, ...] | None = None
+        self._last_vp_render_ts = 0.0
+        self._vp_debounce = QTimer(self)
+        self._vp_debounce.setSingleShot(True)
+        self._vp_debounce.setInterval(20)
+        self._vp_debounce.timeout.connect(self._on_vp_debounce_timeout)
         self._build_ui()
         i18n.language_changed.connect(self.retranslate_ui)
 
@@ -76,6 +93,7 @@ class BScanView(QWidget):
         self.plot.addItem(self.scan_cursor)
 
         self.set_palette(self._palette_name, is_bipolar=False)
+        self.plot.plotItem.vb.sigRangeChanged.connect(self._on_view_range_changed)
         self.plot.scene().sigMouseClicked.connect(self._on_mouse_clicked)
         lay.addWidget(self.plot)
 
@@ -120,12 +138,19 @@ class BScanView(QWidget):
         else:
             self._refresh_header()
 
+    def _smooth_tag_text(self) -> str:
+        if not self._video_smooth:
+            return ""
+        if self._smooth_model == SMOOTH_MODEL_BSPLINE:
+            return tr("view.smooth_tag_bs")
+        return tr("view.smooth_tag_cr")
+
     def _refresh_header(self) -> None:
         if self._merged:
             mode_txt = tr("view.bscan_merged_sp") if self._y_axis_kind == "sound_path_mm" else tr("view.bscan_merged")
         else:
             mode_txt = tr("view.bscan_single", angle=self._angle_deg)
-        smooth_tag = tr("view.smooth_tag") if self._video_smooth else ""
+        smooth_tag = self._smooth_tag_text()
         self.title_label.setText(f"B-SCAN  ({self._group_name} — {mode_txt}){smooth_tag}")
         if self._scan_coords_mm.size:
             self.info_label.setText(
@@ -147,9 +172,21 @@ class BScanView(QWidget):
 
     def set_video_smooth(self, enabled: bool) -> None:
         self._video_smooth = bool(enabled)
-        if self._raw_data is not None:
+        self._last_render_key = None
+        if self._prepared_raw is not None:
             self._refresh_header()
-            self._render_image(reset_range=False)
+            self._render_for_viewport(use_full_bounds=False)
+
+    def set_smooth_model(self, model: str) -> None:
+        norm = normalize_smooth_model(model)
+        if norm == self._smooth_model:
+            return
+        self._smooth_model = norm
+        self._last_render_key = None
+        if self._prepared_raw is not None:
+            self._refresh_header()
+            if self._video_smooth:
+                self._render_for_viewport(use_full_bounds=False)
 
     def set_bscan_data(
         self,
@@ -183,41 +220,129 @@ class BScanView(QWidget):
 
         self.set_palette(palette_name, is_bipolar=is_bipolar)
         self._refresh_header()
-        self._render_image(reset_range=reset_range)
+        self._prepare_source_array()
+        self._last_vp_render_ts = 0.0
+        if reset_range:
+            self._render_for_viewport(use_full_bounds=True)
+            self.reset_zoom()
+        else:
+            self._render_for_viewport(use_full_bounds=False)
 
-    def _render_image(self, *, reset_range: bool) -> None:
-        if self._raw_data is None:
-            return
-        disp = (
-            anisotropic_diffusion_peak_preserving(
-                self._raw_data,
-                n_iter=8,
-                kappa=22.0,
-                gamma=0.16,
-                peak_protect_floor=15.0,
-                is_bipolar=self._is_bipolar,
-            )
-            if self._video_smooth
-            else self._raw_data
-        )
-        img = np.nan_to_num(disp, nan=0.0)
-        self.img_item.setImage(img, autoLevels=False)
-
+    def _prepare_source_array(self) -> None:
+        assert self._raw_data is not None
+        raw = self._raw_data
         x0 = float(self._scan_coords_mm[0])
         x1 = float(self._scan_coords_mm[-1]) if self._scan_coords_mm.size > 1 else x0 + 1.0
+        if x1 < x0:
+            raw = raw[::-1, :]
+            x0, x1 = x1, x0
+        if abs(x1 - x0) < 1e-6:
+            x0, x1 = x0 - 0.5, x0 + 0.5
+
         y0 = float(self._depth_coords_mm[0])
         y1 = float(self._depth_coords_mm[-1]) if self._depth_coords_mm.size > 1 else y0 + 1.0
-        self.img_item.setRect(QRectF(x0, y0, max(1e-3, x1 - x0), max(1e-3, y1 - y0)))
+        if y1 < y0:
+            raw = raw[:, ::-1]
+            y0, y1 = y1, y0
+        if abs(y1 - y0) < 1e-6:
+            y0, y1 = y0 - 0.5, y0 + 0.5
+
+        self._prepared_raw = np.ascontiguousarray(raw, dtype=np.float32)
         self._full_bounds = (x0, x1, y0, y1)
-        if reset_range:
-            self.reset_zoom()
+        self._last_render_key = None
+
+    def _canvas_px(self) -> tuple[int, int]:
+        rect = self.plot.plotItem.vb.sceneBoundingRect()
+        return (int(round(rect.width())), int(round(rect.height())))
+
+    def _current_view_bounds(self) -> tuple[float, float, float, float]:
+        vr = self.plot.viewRange()
+        return (float(vr[0][0]), float(vr[0][1]), float(vr[1][0]), float(vr[1][1]))
+
+    def _render_for_viewport(self, *, use_full_bounds: bool = False) -> None:
+        if self._prepared_raw is None or self._full_bounds is None:
+            return
+        self._vp_debounce.stop()
+        x0, x1, y0, y1 = self._full_bounds
+
+        if not self._video_smooth:
+            key = ("raw", self._full_bounds)
+            if key == self._last_render_key:
+                return
+            img = np.nan_to_num(self._prepared_raw, nan=0.0)
+            self._apply_image_rect(img, (x0, x1, y0, y1))
+            self._last_render_key = key
+            return
+
+        vb = None if use_full_bounds else self._current_view_bounds()
+        grid = compute_viewport_resample_grid(
+            self._full_bounds,
+            vb,
+            self._prepared_raw.shape,
+            self._canvas_px(),
+        )
+        if grid is None:
+            return
+        u_coords, v_coords, sub_bounds = grid
+        key = (
+            self._smooth_model,
+            tuple(round(c, 4) for c in sub_bounds),
+            u_coords.size,
+            v_coords.size,
+        )
+        if key == self._last_render_key:
+            return
+
+        disp = resample_2d_bicubic(
+            self._prepared_raw, u_coords, v_coords, method=self._smooth_model
+        )
+        img = np.nan_to_num(disp, nan=0.0)
+        self._apply_image_rect(img, sub_bounds)
+        self._last_render_key = key
+
+    def _apply_image_rect(
+        self, img: np.ndarray, bounds: tuple[float, float, float, float]
+    ) -> None:
+        sx0, sx1, sy0, sy1 = bounds
+        self._updating_image = True
+        try:
+            self.img_item.setImage(img, autoLevels=False)
+            self.img_item.setRect(QRectF(sx0, sy0, max(1e-6, sx1 - sx0), max(1e-6, sy1 - sy0)))
+        finally:
+            self._updating_image = False
+
+    def _on_view_range_changed(self, *_args) -> None:
+        if not self._video_smooth or self._updating_image or self._prepared_raw is None:
+            return
+        now = time.monotonic()
+        if (now - self._last_vp_render_ts) >= 0.025 and not self._vp_debounce.isActive():
+            self._last_vp_render_ts = now
+            self._render_for_viewport(use_full_bounds=False)
+        else:
+            self._vp_debounce.start()
+
+    def _on_vp_debounce_timeout(self) -> None:
+        if self._video_smooth and self._prepared_raw is not None:
+            self._last_vp_render_ts = time.monotonic()
+            self._render_for_viewport(use_full_bounds=False)
+
+    def flush_viewport_resample(self) -> None:
+        """Immediately synchronize the bicubic image to the current ViewBox bounds."""
+        if self._prepared_raw is not None:
+            self._render_for_viewport(use_full_bounds=False)
 
     def reset_zoom(self) -> None:
         if self._full_bounds is None:
             return
         x0, x1, y0, y1 = self._full_bounds
-        self.plot.setXRange(x0, x1, padding=0.01)
-        self.plot.setYRange(y0, y1, padding=0.01)
+        self._updating_image = True
+        try:
+            self.plot.setXRange(x0, x1, padding=0.01)
+            self.plot.setYRange(y0, y1, padding=0.01)
+        finally:
+            self._updating_image = False
+        if self._video_smooth and self._prepared_raw is not None:
+            self._render_for_viewport(use_full_bounds=True)
 
     def set_scan_position_mm(self, scan_mm: float) -> None:
         self.scan_cursor.blockSignals(True)

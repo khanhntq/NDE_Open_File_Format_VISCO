@@ -11,6 +11,11 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "tab.display": {"vi": "Hiển thị", "en": "Display"},
     "tab.merge": {"vi": "Gộp File", "en": "Merge Files"},
     "btn.inspector": {"vi": "Thông số", "en": "Inspector"},
+    "btn.settings": {"vi": "Cài đặt", "en": "Settings"},
+    "tooltip.settings": {
+        "vi": "Cài đặt hiển thị & chọn mô hình nội suy Video Smooth (Catmull-Rom Clamp 4 điểm / Fast Bicubic B-Spline Sigg–Hadwiger)",
+        "en": "Display settings & Video Smooth interpolation model (Clamped Catmull-Rom / Fast Bicubic B-Spline Sigg–Hadwiger)",
+    },
     "btn.about": {"vi": "Giới thiệu / VISCO", "en": "About / VISCO"},
     "tooltip.about": {
         "vi": "Thông tin VISCO (visco.com.vn), bản quyền MIT gốc từ Evident & giấy phép mã nguồn mở",
@@ -66,8 +71,21 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "btn.video_smooth_on": {"vi": "Video Smooth: BẬT", "en": "Video Smooth: ON"},
     "btn.video_smooth_off": {"vi": "Video Smooth: TẮT", "en": "Video Smooth: OFF"},
     "tooltip.video_smooth": {
-        "vi": "Làm mịn Anisotropic Diffusion (Perona–Malik) trên B-Scan, C-Scan và S-Scan — bảo toàn các đỉnh cao nhất và giữ nguyên dữ liệu A-Scan gốc",
-        "en": "Peak-preserving Anisotropic Diffusion (Perona–Malik) smoothing on B-Scan, C-Scan & S-Scan — preserves peak maxima and raw A-Scan data",
+        "vi": "Bật/tắt nội suy Bicubic khử răng cưa tự động & giữ mượt khi zoom sâu trên C-Scan, S-Scan và B-Scan — dữ liệu A-Scan và Gate A/B luôn giữ nguyên gốc",
+        "en": "Toggle automatic anti-aliased & deep-zoom Bicubic interpolation on C-Scan, S-Scan & B-Scan — raw A-Scan and Gate A/B readouts remain untouched",
+    },
+    "lbl.smooth_model": {"vi": "Nội suy:", "en": "Model:"},
+    "smooth_model.catmull_rom": {
+        "vi": "Catmull-Rom (Clamp 4 điểm)",
+        "en": "Catmull-Rom (4-pt Clamp)",
+    },
+    "smooth_model.bspline": {
+        "vi": "Bicubic B-Spline (Sigg–Hadwiger)",
+        "en": "Bicubic B-Spline (Sigg–Hadwiger)",
+    },
+    "tooltip.smooth_model": {
+        "vi": "Chọn mô hình nội suy Bicubic:\n• Catmull-Rom (Clamp 4 điểm): bảo toàn biên độ đỉnh, kẹp [min, max] 4 điểm lân cận để chặn viền giả\n• Fast Bicubic B-Spline (Sigg–Hadwiger): nội suy C² siêu mượt, không vượt biên (overshoot)",
+        "en": "Select Bicubic interpolation model:\n• Catmull-Rom (4-pt Clamp): exact peak fidelity with 4-neighbor [min, max] clamp blocking ringing/halos\n• Fast Bicubic B-Spline (Sigg–Hadwiger): ultra-smooth C² anti-aliasing with zero overshoot",
     },
     # --- Merge Ribbon ---
     "lbl.merge_banner": {
@@ -168,7 +186,44 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "view.bscan_range": {"vi": "Khoảng quét: {s0:.0f}–{s1:.0f} mm", "en": "Range: {s0:.0f}–{s1:.0f} mm"},
     "view.ascan_scan": {"vi": "Quét: {scan:.1f} mm{note}", "en": "Scan: {scan:.1f} mm{note}"},
     "view.no_data_tag": {"vi": "  [KHÔNG DỮ LIỆU]", "en": "  [NO DATA]"},
-    "view.smooth_tag": {"vi": " [AD]", "en": " [AD]"},
+    "view.smooth_tag": {"vi": " [CR]", "en": " [CR]"},
+    "view.smooth_tag_cr": {"vi": " [CR]", "en": " [CR]"},
+    "view.smooth_tag_bs": {"vi": " [BS]", "en": " [BS]"},
+    # --- Settings Dialog ---
+    "settings.title": {
+        "vi": "Cài đặt Hiển thị & Nội suy — OpenNDE Studio",
+        "en": "Display & Interpolation Settings — OpenNDE Studio",
+    },
+    "settings.section_smooth": {
+        "vi": "NỘI SUY LÀM MỊN & KHỬ RĂNG CƯA (C-SCAN, S-SCAN, B-SCAN)",
+        "en": "ANTI-ALIASING & DEEP-ZOOM INTERPOLATION (C-SCAN, S-SCAN, B-SCAN)",
+    },
+    "settings.chk_enable": {
+        "vi": "Bật Video Smooth (tự động khử răng cưa & giữ mượt khi zoom sâu)",
+        "en": "Enable Video Smooth (automatic anti-aliasing & deep-zoom smoothness)",
+    },
+    "settings.model_cr_title": {
+        "vi": "Bicubic Catmull-Rom + Kẹp 4 điểm lân cận [min, max] (Khuyến nghị)",
+        "en": "Bicubic Catmull-Rom + 4-Neighbor [min, max] Clamp (Recommended)",
+    },
+    "settings.model_cr_desc": {
+        "vi": "Nội suy đi qua chính xác các điểm mẫu gốc (bảo toàn 100% biên độ đỉnh khuyết tật), đồng thời kẹp chặt giá trị trong đoạn [min, max] của 4 điểm lân cận bao quanh để chặn hoàn toàn viền giả (ringing/halo) quanh xung mạnh.",
+        "en": "Exact interpolating bicubic spline preserving raw defect peak maxima with strict clamping to the enclosing 4-neighbor [min, max] cell to eliminate ringing and false halos around sharp echoes.",
+    },
+    "settings.model_bs_title": {
+        "vi": "Fast Bicubic B-Spline (Sigg & Hadwiger — 4-Bilinear Fetch)",
+        "en": "Fast Bicubic B-Spline (Sigg & Hadwiger — 4-Bilinear Fetch)",
+    },
+    "settings.model_bs_desc": {
+        "vi": "Nội suy B-Spline bậc 3 theo công thức nhanh Sigg & Hadwiger (GPU Gems 2). Trọng số dương hoàn toàn (C²-smooth) giúp khử răng cưa mượt nhất khi phóng to sâu và không bao giờ vượt biên (overshoot).",
+        "en": "Exact cubic B-spline using Sigg & Hadwiger's weighted 4-bilinear-fetch formulation (GPU Gems 2). Strictly non-negative convex weights yield ultra-smooth C² deep zoom with zero overshoot.",
+    },
+    "settings.note_ascan": {
+        "vi": "Lưu ý: Cài đặt nội suy chỉ áp dụng cho hiển thị hình ảnh 2D (C-Scan, S-Scan, B-Scan). Dạng sóng A-Scan và kết quả đo Gate A/B luôn sử dụng 100% dữ liệu siêu âm gốc chưa biến đổi.",
+        "en": "Note: Interpolation applies only to 2D imaging views (C-Scan, S-Scan, B-Scan). A-Scan waveforms and Gate A/B numerical readouts always remain 100% raw unmodified ultrasonic data.",
+    },
+    "settings.btn_apply": {"vi": "Áp dụng", "en": "Apply"},
+    "settings.btn_cancel": {"vi": "Hủy", "en": "Cancel"},
     # --- Status Bar & Dialogs ---
     "status.ready": {
         "vi": "Sẵn sàng — Mở file .nde (v3.0–v4.4.0) hoặc nhấn 'Mở Mối hàn Mẫu' để bắt đầu.",

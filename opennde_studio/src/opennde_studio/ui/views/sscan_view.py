@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+import time
+
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from opennde_studio.dsp.colormaps import get_lut, is_light_palette
-from opennde_studio.dsp.smoothing import anisotropic_diffusion_peak_preserving
+from opennde_studio.dsp.interpolation import (
+    DEFAULT_SMOOTH_MODEL,
+    SMOOTH_MODEL_BSPLINE,
+    compute_viewport_resample_grid,
+    normalize_smooth_model,
+    resample_2d_bicubic,
+)
 from opennde_studio.dsp.sscan_reconstruct import (
     SScanImage,
     SScanReconstructor,
@@ -31,13 +39,23 @@ class SScanView(QWidget):
         self._title_text: str = ""
         self._palette_name = "OmniScan Classic (White BG)"
         self._video_smooth = True
+        self._smooth_model = DEFAULT_SMOOTH_MODEL
         self._last_comp_image: SScanImage | None = None
+        self._last_raw_slices: list[tuple[SScanReconstructor, np.ndarray]] | None = None
+        self._data_bounds: tuple[float, float, float, float] | None = None
         self._overlay_items: list[pg.GraphicsObject] = []
         self._fan_items: list[pg.GraphicsObject] = []
         self._ray_items: list[pg.PlotDataItem] = []
         self._last_active_beams: list[int] = []
         self._full_bounds: tuple[float, float, float, float] | None = None
         self._show_weld_overlay = True
+        self._updating_image = False
+        self._last_render_key: tuple[object, ...] | None = None
+        self._last_vp_render_ts = 0.0
+        self._vp_debounce = QTimer(self)
+        self._vp_debounce.setSingleShot(True)
+        self._vp_debounce.setInterval(20)
+        self._vp_debounce.timeout.connect(self._on_vp_debounce_timeout)
         self._build_ui()
         i18n.language_changed.connect(self.retranslate_ui)
 
@@ -72,6 +90,7 @@ class SScanView(QWidget):
         self.plot.addItem(self.img_item)
 
         self._apply_canvas_theme(self._palette_name)
+        self.plot.plotItem.vb.sigRangeChanged.connect(self._on_view_range_changed)
         self.plot.scene().sigMouseClicked.connect(self._on_mouse_clicked)
         lay.addWidget(self.plot)
 
@@ -101,9 +120,16 @@ class SScanView(QWidget):
         self._apply_canvas_theme(self._palette_name)
         self._refresh_header()
 
+    def _smooth_tag_text(self) -> str:
+        if not self._video_smooth:
+            return ""
+        if self._smooth_model == SMOOTH_MODEL_BSPLINE:
+            return tr("view.smooth_tag_bs")
+        return tr("view.smooth_tag_cr")
+
     def _refresh_header(self) -> None:
         base_title = self._title_text or tr("view.sscan_default")
-        smooth_tag = tr("view.smooth_tag") if (self._title_text and self._video_smooth) else ""
+        smooth_tag = self._smooth_tag_text() if self._title_text else ""
         self.title_label.setText(f"{base_title}{smooth_tag}")
 
     def set_palette(self, palette_name: str) -> None:
@@ -115,9 +141,20 @@ class SScanView(QWidget):
 
     def set_video_smooth(self, enabled: bool) -> None:
         self._video_smooth = bool(enabled)
+        self._last_render_key = None
         self._refresh_header()
-        if self._last_comp_image is not None:
-            self._render_sscan_image(self._last_comp_image)
+        if self._has_renderable_data():
+            self._render_for_viewport(use_full_bounds=False)
+
+    def set_smooth_model(self, model: str) -> None:
+        norm = normalize_smooth_model(model)
+        if norm == self._smooth_model:
+            return
+        self._smooth_model = norm
+        self._last_render_key = None
+        self._refresh_header()
+        if self._video_smooth and self._has_renderable_data():
+            self._render_for_viewport(use_full_bounds=False)
 
     def set_weld_overlay_visible(self, visible: bool) -> None:
         self._show_weld_overlay = visible
@@ -148,6 +185,9 @@ class SScanView(QWidget):
         self._reconstructors = list(reconstructors)
         self._overlay = overlay
         self._title_text = title_text
+        self._last_raw_slices = None
+        self._last_comp_image = None
+        self._last_render_key = None
         self._refresh_header()
         self.info_label.setText(f"{overlay.specimen_label} T={overlay.thickness_mm:.2f} mm")
 
@@ -159,6 +199,7 @@ class SScanView(QWidget):
             w_min = min(r.w_min_mm for r in self._reconstructors)
             w_max = max(r.w_max_mm for r in self._reconstructors)
             top_pad = min(2.5, max(0.8, overlay.thickness_mm * 0.25))
+            self._data_bounds = (v_min, v_max, w_min, w_max)
             self._full_bounds = (v_min, v_max, w_min - top_pad, w_max)
             self.reset_zoom()
 
@@ -166,8 +207,14 @@ class SScanView(QWidget):
         if self._full_bounds is None:
             return
         v_min, v_max, w_min, w_max = self._full_bounds
-        self.plot.setXRange(v_min, v_max, padding=0.04)
-        self.plot.setYRange(w_min, w_max, padding=0.02)
+        self._updating_image = True
+        try:
+            self.plot.setXRange(v_min, v_max, padding=0.04)
+            self.plot.setYRange(w_min, w_max, padding=0.02)
+        finally:
+            self._updating_image = False
+        if self._video_smooth and self._has_renderable_data():
+            self._render_for_viewport(use_full_bounds=True)
 
     def _rebuild_overlays(self) -> None:
         for item in self._fan_items + self._overlay_items + self._ray_items:
@@ -244,6 +291,46 @@ class SScanView(QWidget):
             else:
                 ray_item.setData([], [])
 
+    def _has_renderable_data(self) -> bool:
+        return bool(self._last_raw_slices) or (self._last_comp_image is not None)
+
+    def update_sscan_polar(
+        self,
+        reconstructor: SScanReconstructor,
+        raw_slice: np.ndarray,
+        active_beam_idx: int,
+        *,
+        use_full_bounds: bool = False,
+    ) -> None:
+        """Update S-Scan directly from raw polar [Beam, Ultrasound] data for razor-sharp deep zoom."""
+        self.update_multi_sscan_polar(
+            [(reconstructor, raw_slice)],
+            [active_beam_idx],
+            use_full_bounds=use_full_bounds,
+        )
+
+    def update_multi_sscan_polar(
+        self,
+        reconstructor_slices: list[tuple[SScanReconstructor, np.ndarray]],
+        active_beam_indices: list[int],
+        *,
+        use_full_bounds: bool = False,
+    ) -> None:
+        """Update single or Dual-Sided S-Scan directly from raw polar slices."""
+        self._last_active_beams = list(active_beam_indices)
+        if not reconstructor_slices:
+            self._last_raw_slices = None
+            self._last_comp_image = None
+            self._last_render_key = None
+            self.img_item.clear()
+            return
+        self._last_raw_slices = list(reconstructor_slices)
+        self._last_comp_image = None
+        self._last_render_key = None
+        self._last_vp_render_ts = 0.0
+        self._render_for_viewport(use_full_bounds=use_full_bounds)
+        self._refresh_rays()
+
     def update_sscan(self, sscan: SScanImage, active_beam_idx: int) -> None:
         self.update_multi_sscan([sscan], [active_beam_idx])
 
@@ -254,36 +341,188 @@ class SScanView(QWidget):
     ) -> None:
         self._last_active_beams = list(active_beam_indices)
         if not images:
+            self._last_raw_slices = None
             self._last_comp_image = None
+            self._last_render_key = None
             self.img_item.clear()
             return
-        comp = composite_sscan_images(images)
-        self._last_comp_image = comp
-        self._render_sscan_image(comp)
+        self._last_raw_slices = None
+        self._last_comp_image = composite_sscan_images(images)
+        self._last_render_key = None
+        self._last_vp_render_ts = 0.0
+        self._render_for_viewport(use_full_bounds=False)
         self._refresh_rays()
 
-    def _render_sscan_image(self, comp: SScanImage) -> None:
-        disp = (
-            anisotropic_diffusion_peak_preserving(
-                comp.image,
-                n_iter=8,
-                kappa=22.0,
-                gamma=0.16,
-                peak_protect_floor=15.0,
+    def _canvas_px(self) -> tuple[int, int]:
+        rect = self.plot.plotItem.vb.sceneBoundingRect()
+        return (int(round(rect.width())), int(round(rect.height())))
+
+    def _current_view_bounds(self) -> tuple[float, float, float, float]:
+        vr = self.plot.viewRange()
+        return (float(vr[0][0]), float(vr[0][1]), float(vr[1][0]), float(vr[1][1]))
+
+    def _compute_polar_viewport_window(
+        self,
+        data_bounds: tuple[float, float, float, float],
+        *,
+        use_full_bounds: bool,
+    ) -> tuple[tuple[float, float, float, float], int, int] | None:
+        v0, v1, w0, w1 = data_bounds
+        if use_full_bounds:
+            sv0, sv1, sw0, sw1 = v0, v1, w0, w1
+        else:
+            vx0, vx1, vy0, vy1 = self._current_view_bounds()
+            vx_lo, vx_hi = min(vx0, vx1), max(vx0, vx1)
+            vy_lo, vy_hi = min(vy0, vy1), max(vy0, vy1)
+            pad_v = (vx_hi - vx_lo) * 0.04
+            pad_w = (vy_hi - vy_lo) * 0.04
+            sv0 = max(v0, vx_lo - pad_v)
+            sv1 = min(v1, vx_hi + pad_v)
+            sw0 = max(w0, vy_lo - pad_w)
+            sw1 = min(w1, vy_hi + pad_w)
+            if sv1 - sv0 <= 1e-6 or sw1 - sw0 <= 1e-6:
+                return None
+
+        w_px, h_px = self._canvas_px()
+        if w_px <= 16 or h_px <= 16:
+            w_px, h_px = 440, 340
+        out_nx = int(np.clip(w_px, 240, 560))
+        out_ny = int(np.clip(h_px, 192, 440))
+        # Preserve roughly isotropic pixel pitch for aspect-locked S-Scan
+        span_v = max(sv1 - sv0, 1e-6)
+        span_w = max(sw1 - sw0, 1e-6)
+        if span_v >= span_w:
+            out_ny = int(np.clip(round(out_nx * (span_w / span_v)), 160, 440))
+        else:
+            out_nx = int(np.clip(round(out_ny * (span_v / span_w)), 160, 560))
+        return (sv0, sv1, sw0, sw1), out_nx, out_ny
+
+    def _render_for_viewport(self, *, use_full_bounds: bool = False) -> None:
+        self._vp_debounce.stop()
+        if self._last_raw_slices:
+            data_bounds = self._data_bounds
+            if data_bounds is None:
+                recons = [r for r, _ in self._last_raw_slices]
+                data_bounds = (
+                    min(r.v_min_mm for r in recons),
+                    max(r.v_max_mm for r in recons),
+                    min(r.w_min_mm for r in recons),
+                    max(r.w_max_mm for r in recons),
+                )
+
+            if not self._video_smooth:
+                key = ("polar_raw", id(self._last_raw_slices), data_bounds)
+                if key == self._last_render_key:
+                    return
+                imgs = [recon.reconstruct(sl) for recon, sl in self._last_raw_slices]
+                comp = composite_sscan_images(imgs)
+                self._apply_image_rect(
+                    np.nan_to_num(comp.image, nan=0.0),
+                    (comp.v_min_mm, comp.v_max_mm, comp.w_min_mm, comp.w_max_mm),
+                )
+                self._last_render_key = key
+                return
+
+            vp = self._compute_polar_viewport_window(data_bounds, use_full_bounds=use_full_bounds)
+            if vp is None:
+                return
+            sub_bounds, out_nx, out_ny = vp
+            key = (
+                "polar_smooth",
+                self._smooth_model,
+                id(self._last_raw_slices),
+                tuple(round(c, 4) for c in sub_bounds),
+                out_nx,
+                out_ny,
             )
-            if self._video_smooth
-            else comp.image
+            if key == self._last_render_key:
+                return
+
+            imgs = [
+                recon.reconstruct_viewport(
+                    sl,
+                    bounds_mm=sub_bounds,
+                    nx=out_nx,
+                    ny=out_ny,
+                    method=self._smooth_model,
+                )
+                for recon, sl in self._last_raw_slices
+            ]
+            comp = composite_sscan_images(imgs)
+            self._apply_image_rect(np.nan_to_num(comp.image, nan=0.0), sub_bounds)
+            self._last_render_key = key
+            return
+
+        if self._last_comp_image is None:
+            return
+        comp = self._last_comp_image
+        full_b = (comp.v_min_mm, comp.v_max_mm, comp.w_min_mm, comp.w_max_mm)
+        if not self._video_smooth:
+            key = ("cart_raw", id(comp), full_b)
+            if key == self._last_render_key:
+                return
+            self._apply_image_rect(np.nan_to_num(comp.image, nan=0.0), full_b)
+            self._last_render_key = key
+            return
+
+        vb = None if use_full_bounds else self._current_view_bounds()
+        grid = compute_viewport_resample_grid(
+            full_b,
+            vb,
+            comp.image.shape,
+            self._canvas_px(),
+            max_dim=(560, 440),
         )
-        clean = np.nan_to_num(disp, nan=0.0)
-        self.img_item.setImage(clean, autoLevels=False)
-        self.img_item.setRect(
-            QRectF(
-                comp.v_min_mm,
-                comp.w_min_mm,
-                comp.v_max_mm - comp.v_min_mm,
-                comp.w_max_mm - comp.w_min_mm,
-            )
+        if grid is None:
+            return
+        u_coords, v_coords, sub_bounds = grid
+        key = (
+            "cart_smooth",
+            self._smooth_model,
+            id(comp),
+            tuple(round(c, 4) for c in sub_bounds),
+            u_coords.size,
+            v_coords.size,
         )
+        if key == self._last_render_key:
+            return
+
+        disp = resample_2d_bicubic(
+            comp.image, u_coords, v_coords, method=self._smooth_model
+        )
+        self._apply_image_rect(np.nan_to_num(disp, nan=0.0), sub_bounds)
+        self._last_render_key = key
+
+    def _apply_image_rect(
+        self, clean: np.ndarray, bounds: tuple[float, float, float, float]
+    ) -> None:
+        v0, v1, w0, w1 = bounds
+        self._updating_image = True
+        try:
+            self.img_item.setImage(clean, autoLevels=False)
+            self.img_item.setRect(QRectF(v0, w0, max(1e-6, v1 - v0), max(1e-6, w1 - w0)))
+        finally:
+            self._updating_image = False
+
+    def _on_view_range_changed(self, *_args) -> None:
+        if not self._video_smooth or self._updating_image or not self._has_renderable_data():
+            return
+        now = time.monotonic()
+        if (now - self._last_vp_render_ts) >= 0.025 and not self._vp_debounce.isActive():
+            self._last_vp_render_ts = now
+            self._render_for_viewport(use_full_bounds=False)
+        else:
+            self._vp_debounce.start()
+
+    def _on_vp_debounce_timeout(self) -> None:
+        if self._video_smooth and self._has_renderable_data():
+            self._last_vp_render_ts = time.monotonic()
+            self._render_for_viewport(use_full_bounds=False)
+
+    def flush_viewport_resample(self) -> None:
+        """Immediately synchronize the bicubic S-Scan image to the current ViewBox bounds."""
+        if self._has_renderable_data():
+            self._render_for_viewport(use_full_bounds=False)
 
     def _on_mouse_clicked(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:

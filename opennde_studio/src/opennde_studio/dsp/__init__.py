@@ -10,6 +10,18 @@ from .gates import (
     compute_cscan_chunked,
     compute_cscan_index_bounds,
 )
+from .interpolation import (
+    DEFAULT_SMOOTH_MODEL,
+    SMOOTH_MODEL_BSPLINE,
+    SMOOTH_MODEL_CATMULL_ROM,
+    VALID_SMOOTH_MODELS,
+    catmull_rom_weights,
+    compute_viewport_resample_grid,
+    normalize_smooth_model,
+    resample_2d_bicubic,
+    sample_2d_curvilinear_bicubic,
+    sigg_hadwiger_weights,
+)
 from .scaling import (
     OmniPcReadout,
     apply_gain_offset_raw,
@@ -29,7 +41,11 @@ from .sscan_reconstruct import (
 from .weld_overlay import WeldOverlayGeometry, compute_weld_overlay
 
 __all__ = [
+    "DEFAULT_SMOOTH_MODEL",
     "PALETTE_REGISTRY",
+    "SMOOTH_MODEL_BSPLINE",
+    "SMOOTH_MODEL_CATMULL_ROM",
+    "VALID_SMOOTH_MODELS",
     "BScanResult",
     "CScanResult",
     "OmniPcReadout",
@@ -38,6 +54,7 @@ __all__ = [
     "WeldOverlayGeometry",
     "anisotropic_diffusion_peak_preserving",
     "apply_gain_offset_raw",
+    "catmull_rom_weights",
     "composite_bscan_results",
     "composite_sscan_images",
     "compute_bscan_result",
@@ -45,13 +62,18 @@ __all__ = [
     "compute_cscan_chunked",
     "compute_cscan_index_bounds",
     "compute_gate_readout",
+    "compute_viewport_resample_grid",
     "compute_weld_overlay",
     "decode_status_flags",
     "fold_depth",
     "get_lut",
     "get_pg_colormap",
     "is_light_palette",
+    "normalize_smooth_model",
+    "resample_2d_bicubic",
+    "sample_2d_curvilinear_bicubic",
     "scale_values",
+    "sigg_hadwiger_weights",
     "skew_flips_v_axis",
     "skew_sign_for_angle",
 ]
