@@ -197,3 +197,94 @@ def test_compatibility_checker_blocks_mismatched_setups(tmp_path: Path) -> None:
             [MergeSegmentConfig(file_path=p1), MergeSegmentConfig(file_path=p2)],
             tmp_path / "should_fail.nde",
         )
+
+
+def test_dual_sided_90_and_270_same_start_multi_group_nde44(tmp_path: Path) -> None:
+    from opennde_studio.dsp.merge_planner import MergeMode
+    from opennde_studio.io.sample_generator import generate_dual_sided_weld_demo
+
+    paths = generate_dual_sided_weld_demo(tmp_path)
+    out_file = tmp_path / "dual_sided_90_270.nde"
+    res = Hdf5ChunkedMerger.merge(
+        [
+            MergeSegmentConfig(file_path=paths["side_a"], scan_offset_mm=0.0, skew_angle_deg=90.0),
+            MergeSegmentConfig(file_path=paths["side_b"], scan_offset_mm=0.0, skew_angle_deg=270.0),
+        ],
+        out_file,
+        MergeExportOptions(
+            merge_mode=MergeMode.AUTO_BY_SKEW,
+            private_mode=PrivateGroupMode.PRESERVE_PRIMARY_PRIVATE,
+        ),
+    )
+
+    assert res.validation.is_valid_44 is True
+    assert res.groups_merged == 2
+    assert res.plan.merged_quantity == 301
+    assert res.plan.is_multi_group_merge is True
+    assert res.plan.overlaps == []  # Opposite skews go to separate groups, never destructive overlap
+
+    with NdeFileReader(out_file) as reader:
+        doc = reader.document
+        assert doc.validation.is_valid_44 is True
+        assert len(doc.groups) == 2
+        b0 = doc.groups[0].primary_ascan_dataset.beam_dimension.beams[0]
+        b1 = doc.groups[1].primary_ascan_dataset.beam_dimension.beams[0]
+        assert b0.skew_angle == pytest.approx(90.0)
+        assert b1.skew_angle == pytest.approx(270.0)
+        assert b0.v_offset < 0.0
+        assert b1.v_offset > 0.0
+
+    # Verify bit-exact preservation of BOTH sides in their respective output groups
+    with h5py.File(paths["side_a"], "r") as ha, h5py.File(paths["side_b"], "r") as hb, h5py.File(out_file, "r") as ho:
+        assert np.array_equal(
+            ha["/Public/Groups/0/Datasets/0-AScanAmplitude"][...],
+            ho["/Public/Groups/0/Datasets/0-AScanAmplitude"][...],
+        )
+        assert np.array_equal(
+            hb["/Public/Groups/0/Datasets/0-AScanAmplitude"][...],
+            ho["/Public/Groups/1/Datasets/0-AScanAmplitude"][...],
+        )
+
+
+def test_skew_override_mirrors_v_offset_and_scan_offset_pads_uncovered_with_hasdata_zero(tmp_path: Path) -> None:
+    from opennde_studio.dsp.merge_planner import MergeMode
+    from opennde_studio.io.sample_generator import generate_dual_sided_weld_demo
+
+    paths = generate_dual_sided_weld_demo(tmp_path)
+    # Simulate two scans acquired with the SAME single-probe Skew 90° setup:
+    # User overrides File 2's Skew -> 270° and shifts File 2 by +40 mm (20 steps @ 2 mm)
+    out_file = tmp_path / "override_skew_with_offset.nde"
+    res = Hdf5ChunkedMerger.merge(
+        [
+            MergeSegmentConfig(file_path=paths["side_a"], scan_offset_mm=0.0, skew_angle_deg=90.0),
+            MergeSegmentConfig(file_path=paths["side_a"], scan_offset_mm=40.0, skew_angle_deg=270.0),
+        ],
+        out_file,
+        MergeExportOptions(merge_mode=MergeMode.AUTO_BY_SKEW),
+    )
+
+    assert res.validation.is_valid_44 is True
+    assert res.groups_merged == 2
+    assert res.plan.merged_quantity == 321  # 301 + 20 steps
+
+    with NdeFileReader(out_file) as reader:
+        doc = reader.document
+        v0 = doc.groups[0].primary_ascan_dataset.beam_dimension.beams[0].v_offset
+        v1 = doc.groups[1].primary_ascan_dataset.beam_dimension.beams[0].v_offset
+        assert v0 < 0.0 and v1 > 0.0
+        assert v1 == pytest.approx(-v0)
+        # Check wedge positioning also updated
+        assert doc.wedges[0].skew_angle == pytest.approx(90.0)
+        assert doc.wedges[1].skew_angle == pytest.approx(270.0)
+        assert doc.wedges[1].v_offset == pytest.approx(-doc.wedges[0].v_offset)
+
+    with h5py.File(out_file, "r") as ho:
+        st0 = ho["/Public/Groups/0/Datasets/1-AScanStatus"][...]
+        st1 = ho["/Public/Groups/1/Datasets/1-AScanStatus"][...]
+        # Group 0 covers 0..300 -> 301..320 padded hasData=0
+        assert np.all((st0[:301] & 1) == 1)
+        assert np.all(st0[301:] == 0)
+        # Group 1 covers 20..320 -> 0..19 padded hasData=0
+        assert np.all(st1[:20] == 0)
+        assert np.all((st1[20:] & 1) == 1)
+

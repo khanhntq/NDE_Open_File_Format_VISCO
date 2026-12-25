@@ -2,7 +2,7 @@
 ; Requires running PyInstaller first so dist\OpenNDE_Studio\ exists.
 
 #define MyAppName "OpenNDE Studio"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "OpenNDE"
 #define MyAppExeName "OpenNDE_Studio.exe"
 

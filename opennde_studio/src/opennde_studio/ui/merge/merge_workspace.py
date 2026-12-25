@@ -1,4 +1,4 @@
-"""3-Tier Weld File Merge Workspace with C-Scan Alignment Timeline, Cut-Point Slider & Live Preview."""
+"""3-Tier Weld File Merge Workspace supporting Dual-Sided (Skew 90° & 270°) and Sequential Multi-Pass Stitching."""
 
 from __future__ import annotations
 
@@ -38,12 +38,14 @@ from opennde_studio.dsp import (
     get_lut,
 )
 from opennde_studio.dsp.merge_planner import (
+    MergeMode,
     MergePlan,
     MergeSegmentConfig,
     OverlapMode,
     PrivateGroupMode,
     UnifiedCoordinatePlanner,
     auto_align_consecutive_segments,
+    detect_document_skew,
 )
 from opennde_studio.io.chunked_merger import (
     Hdf5ChunkedMerger,
@@ -51,7 +53,10 @@ from opennde_studio.io.chunked_merger import (
     MergeExportResult,
 )
 from opennde_studio.io.hdf5_reader import NdeFileReader
-from opennde_studio.io.sample_generator import generate_multipass_weld_demo
+from opennde_studio.io.sample_generator import (
+    generate_dual_sided_weld_demo,
+    generate_multipass_weld_demo,
+)
 from opennde_studio.ui.views.sscan_view import SScanView
 
 
@@ -87,7 +92,7 @@ class _MergeExportWorker(QThread):
 
 
 class MergeWorkspace(QWidget):
-    """Interactive multi-pass weld .nde merge workspace styled like Evident OmniPC 6."""
+    """Interactive Dual-Sided (90° & 270°) & Multi-Pass Weld .nde Merge Workspace."""
 
     open_merged_file_requested = Signal(str)
     status_message = Signal(str)
@@ -99,12 +104,13 @@ class MergeWorkspace(QWidget):
         self._cscans: list[CScanResult] = []
         self._custom_cuts_mm: dict[tuple[int, int], float] = {}
         self._plan: MergePlan | None = None
-        self._preview_reconstructor: SScanReconstructor | None = None
+        self._bucket_reconstructors: list[SScanReconstructor] = []
         self._preview_cursor_mm = 0.0
         self._worker: _MergeExportWorker | None = None
         self._demo_temp_dir: tempfile.TemporaryDirectory[str] | None = None
 
         self._timeline_items: list[pg.GraphicsObject] = []
+        self._preview_items: list[pg.GraphicsObject] = []
         self._cut_lines: dict[tuple[int, int], pg.InfiniteLine] = {}
         self._suppress_table_signals = False
 
@@ -132,26 +138,45 @@ class MergeWorkspace(QWidget):
 
         # Toolbar row
         tb = QHBoxLayout()
-        tb.setSpacing(6)
+        tb.setSpacing(5)
 
-        btn_add = QPushButton("+ Add Scan Segments (.nde)")
+        btn_add = QPushButton("+ Add Files (.nde)")
         btn_add.setObjectName("PrimaryAction")
         btn_add.clicked.connect(self._on_add_files_clicked)
         tb.addWidget(btn_add)
 
-        btn_demo = QPushButton("Load Demo 2-Pass Weld (Fwd + Rev)")
-        btn_demo.clicked.connect(self.load_demo_two_pass_weld)
-        tb.addWidget(btn_demo)
+        btn_demo_dual = QPushButton("Demo Dual-Sided (90° && 270°)")
+        btn_demo_dual.setToolTip("Nạp 2 file quét 2 phía mối hàn (Skew 90° & 270°) cùng điểm xuất phát 0.0 mm")
+        btn_demo_dual.clicked.connect(self.load_demo_dual_sided_weld)
+        tb.addWidget(btn_demo_dual)
 
-        self.btn_auto_align = QPushButton("Auto-Align Overlaps")
+        btn_demo_seq = QPushButton("Demo Sequential (2-Pass)")
+        btn_demo_seq.setToolTip("Nạp 2 file quét nối tiếp 1 phía mối hàn (Pass 1 Xuôi + Pass 2 Ngược, chồng lấn 50 mm)")
+        btn_demo_seq.clicked.connect(self.load_demo_two_pass_weld)
+        tb.addWidget(btn_demo_seq)
+
+        btn_same_start = QPushButton("Align Same Start")
+        btn_same_start.setToolTip("Đưa tất cả các file về cùng điểm xuất phát (mặc định cho quét 2 phía 90°/270°)")
+        btn_same_start.clicked.connect(self.align_same_start)
+        tb.addWidget(btn_same_start)
+
+        btn_chain = QPushButton("Chain End-to-End")
+        btn_chain.setToolTip("Xếp nối tiếp các file theo Scan Offset để ghép dài mối hàn")
+        btn_chain.clicked.connect(self.chain_end_to_end)
+        tb.addWidget(btn_chain)
+
+        self.btn_auto_align = QPushButton("Auto-Align")
+        self.btn_auto_align.setToolTip("Tự động dò độ lệch Scan Offset cho 2 đoạn quét có vùng chồng lấn")
         self.btn_auto_align.clicked.connect(self.auto_align_overlaps)
         tb.addWidget(self.btn_auto_align)
 
-        btn_up = QPushButton("↑ Up")
+        btn_up = QPushButton("↑")
+        btn_up.setFixedWidth(30)
         btn_up.clicked.connect(lambda: self._move_selected(-1))
         tb.addWidget(btn_up)
 
-        btn_down = QPushButton("↓ Down")
+        btn_down = QPushButton("↓")
+        btn_down.setFixedWidth(30)
         btn_down.clicked.connect(lambda: self._move_selected(+1))
         tb.addWidget(btn_down)
 
@@ -165,13 +190,24 @@ class MergeWorkspace(QWidget):
         # 3-Tier Vertical Splitter
         v_split = QSplitter(Qt.Orientation.Vertical)
 
-        # Tier 1: Scan Segments Queue Table
-        t1_box = QGroupBox("1. Scan Segments Queue (Danh sách các lần quét mối hàn)")
+        # Tier 1: Scan Segments Queue Table (with editable Scan Offset & Skew °!)
+        t1_box = QGroupBox(
+            "1. Scan Segments Queue (Mặc định cùng điểm bắt đầu — Chỉnh Skew (°) cho quét 2 phía hoặc Scan Offset để nối tiếp)"
+        )
         t1_lay = QVBoxLayout(t1_box)
         t1_lay.setContentsMargins(6, 12, 6, 6)
-        self.table = QTableWidget(0, 7)
+        self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels(
-            ["#", "File Name", "Effective Range (mm)", "Scan Offset (mm)", "Reverse Scan", "Format", "Compatibility"]
+            [
+                "#",
+                "File Name",
+                "Effective Range (mm)",
+                "Scan Offset (mm)",
+                "Skew (°)",
+                "Reverse Scan",
+                "Format",
+                "Output Group / Status",
+            ]
         )
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -185,27 +221,28 @@ class MergeWorkspace(QWidget):
         hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
         t1_lay.addWidget(self.table)
         v_split.addWidget(t1_box)
 
         # Tier 2: C-Scan Alignment & Overlap Timeline
-        t2_box = QGroupBox("2. C-Scan Alignment && Overlap Timeline (Kéo thanh xanh để chọn Điểm cắt Cut Point)")
+        t2_box = QGroupBox("2. C-Scan Alignment && Overlap Timeline (Căn chỉnh tọa độ các lần quét / phía quét)")
         t2_lay = QVBoxLayout(t2_box)
         t2_lay.setContentsMargins(6, 12, 6, 6)
         self.timeline_plot = pg.PlotWidget()
         self.timeline_plot.setBackground("#000000")
         self.timeline_plot.showGrid(x=True, y=False, alpha=0.22)
         self.timeline_plot.setLabel("bottom", "Unified Weld Scan Coordinate (mm)", color="#B9A0F8")
-        self.timeline_plot.setLabel("left", "Pass Track", color="#9CE67E")
+        self.timeline_plot.setLabel("left", "Scan Pass", color="#9CE67E")
         self.timeline_plot.getAxis("bottom").enableAutoSIPrefix(False)
         self.timeline_plot.getAxis("bottom").setPen(pg.mkPen("#8C6EE6"))
         self.timeline_plot.getAxis("left").setPen(pg.mkPen("#3DB85C"))
-        self.timeline_plot.setMinimumHeight(180)
+        self.timeline_plot.setMinimumHeight(175)
         t2_lay.addWidget(self.timeline_plot)
         v_split.addWidget(t2_box)
 
-        # Tier 3: Live Merged Weld Preview (Unified C-Scan Strip + Linked S-Scan)
-        t3_box = QGroupBox("3. Live Merged Weld Preview (Xem trước Mối hàn Hợp nhất && Mặt cắt S-Scan tại đường nối)")
+        # Tier 3: Live Merged Weld Preview (Unified C-Scan + Dual-Sided S-Scan Cross-Section)
+        t3_box = QGroupBox("3. Live Merged Weld Preview (C-Scan Hợp nhất && Mặt cắt S-Scan Đồng thời 2 Phía)")
         t3_lay = QHBoxLayout(t3_box)
         t3_lay.setContentsMargins(6, 12, 6, 6)
         t3_split = QSplitter(Qt.Orientation.Horizontal)
@@ -214,13 +251,9 @@ class MergeWorkspace(QWidget):
         self.preview_cscan_plot.setBackground("#000000")
         self.preview_cscan_plot.showGrid(x=True, y=True, alpha=0.18)
         self.preview_cscan_plot.setLabel("bottom", "Merged Weld Position (mm)", color="#B9A0F8")
-        self.preview_cscan_plot.setLabel("left", "Beam Angle (°)", color="#9CE67E")
+        self.preview_cscan_plot.setLabel("left", "Output Groups", color="#9CE67E")
         self.preview_cscan_plot.getAxis("bottom").enableAutoSIPrefix(False)
         self.preview_cscan_plot.getAxis("left").enableAutoSIPrefix(False)
-        self.preview_cscan_img = pg.ImageItem()
-        self.preview_cscan_img.setLookupTable(get_lut("OmniScan Classic (White BG)"))
-        self.preview_cscan_img.setLevels((0.0, 100.0))
-        self.preview_cscan_plot.addItem(self.preview_cscan_img)
 
         self.preview_cursor = pg.InfiniteLine(
             pos=0.0,
@@ -236,11 +269,11 @@ class MergeWorkspace(QWidget):
         self.preview_sscan = SScanView()
         t3_split.addWidget(self.preview_cscan_plot)
         t3_split.addWidget(self.preview_sscan)
-        t3_split.setSizes([640, 340])
+        t3_split.setSizes([610, 380])
         t3_lay.addWidget(t3_split)
         v_split.addWidget(t3_box)
 
-        v_split.setSizes([165, 225, 240])
+        v_split.setSizes([175, 215, 245])
         left_lay.addWidget(v_split)
         root.addWidget(left_widget, stretch=1)
 
@@ -252,13 +285,23 @@ class MergeWorkspace(QWidget):
         )
         side_lay = QVBoxLayout(side)
         side_lay.setContentsMargins(10, 10, 10, 10)
-        side_lay.setSpacing(8)
+        side_lay.setSpacing(7)
 
         s_title = QLabel("MERGE SETTINGS & EXPORT")
         s_title.setStyleSheet("color: #7BB8F5; font-weight: 700; font-size: 12px; border: none;")
         side_lay.addWidget(s_title)
 
-        ov_lbl = QLabel("Overlap Mode:")
+        mm_lbl = QLabel("Merge Strategy (Chế độ gộp file):")
+        mm_lbl.setStyleSheet("color: #9BB5D2; font-weight: 600; border: none;")
+        side_lay.addWidget(mm_lbl)
+        self.merge_mode_combo = QComboBox()
+        self.merge_mode_combo.addItem("Auto: Dual-Sided by Skew (Mặc định)", MergeMode.AUTO_BY_SKEW)
+        self.merge_mode_combo.addItem("Separate Groups (Mỗi file 1 Group)", MergeMode.SEPARATE_GROUPS)
+        self.merge_mode_combo.addItem("Stitch Single Group (Nối tiếp 1 Group)", MergeMode.STITCH_SINGLE_GROUP)
+        self.merge_mode_combo.currentIndexChanged.connect(self._on_merge_mode_changed)
+        side_lay.addWidget(self.merge_mode_combo)
+
+        ov_lbl = QLabel("Overlap Mode (Khi nối cùng Group):")
         ov_lbl.setStyleSheet("color: #9BB5D2; font-weight: 600; border: none;")
         side_lay.addWidget(ov_lbl)
         self.overlap_combo = QComboBox()
@@ -269,7 +312,7 @@ class MergeWorkspace(QWidget):
         side_lay.addWidget(self.overlap_combo)
 
         form = QFormLayout()
-        form.setSpacing(6)
+        form.setSpacing(5)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
         gap_lbl = QLabel("Empty Status (hasData = 0)")
         gap_lbl.setStyleSheet("color: #A5BED9; border: none;")
@@ -278,7 +321,6 @@ class MergeWorkspace(QWidget):
         target_lbl = QLabel("Evident NDE v4.4.0 (Validated)")
         target_lbl.setStyleSheet("color: #34D399; font-weight: 700; border: none;")
         form.addRow("Target:", target_lbl)
-
         side_lay.addLayout(form)
 
         self.chk_gain_comp = QCheckBox("Tự động bù chênh lệch Gain (dB)")
@@ -293,17 +335,17 @@ class MergeWorkspace(QWidget):
         )
         side_lay.addWidget(self.chk_preserve_private)
 
-        # Compatibility & Stats Box
         self.stats_box = QGroupBox("Merged Weld Summary")
         st_lay = QVBoxLayout(self.stats_box)
         st_lay.setContentsMargins(8, 12, 8, 8)
-        self.stats_label = QLabel("Chưa nạp file nào.\nHãy bấm '+ Add Scan Segments' hoặc 'Load Demo 2-Pass Weld'.")
+        self.stats_label = QLabel(
+            "Chưa nạp file nào.\nBấm '+ Add Files (.nde)' hoặc 'Demo Dual-Sided (90° & 270°)' để bắt đầu."
+        )
         self.stats_label.setWordWrap(True)
         self.stats_label.setStyleSheet("color: #C7D8EB; font-size: 11px; border: none;")
         st_lay.addWidget(self.stats_label)
         side_lay.addWidget(self.stats_box)
 
-        # Compatibility warnings/errors box
         self.compat_label = QLabel("")
         self.compat_label.setWordWrap(True)
         self.compat_label.setStyleSheet("color: #F5C36A; font-size: 11px; border: none;")
@@ -332,7 +374,7 @@ class MergeWorkspace(QWidget):
         root.addWidget(side)
 
     # ------------------------------------------------------------------
-    # Segment Loading & Actions
+    # Segment Loading & Alignment Helpers
     # ------------------------------------------------------------------
 
     def add_files(
@@ -340,8 +382,10 @@ class MergeWorkspace(QWidget):
         paths: list[Path],
         *,
         initial_offsets: list[float] | None = None,
+        initial_skews: list[float] | None = None,
         initial_reverses: list[bool] | None = None,
     ) -> None:
+        """Add .nde files aligned to the SAME starting point by default (with editable Scan Offset & Skew)."""
         for idx, p in enumerate(paths):
             try:
                 reader = NdeFileReader(p)
@@ -353,53 +397,117 @@ class MergeWorkspace(QWidget):
                 QMessageBox.critical(self, "Lỗi mở file .nde", f"Không thể đọc '{p.name}':\n{exc}")
                 continue
 
-            # Compute sensible default offset (append after previous segment if not specified)
+            orig_skew = detect_document_skew(doc)
+
+            # DEFAULT: align to the SAME starting coordinate as File 1 (NOT end-to-end append!)
             if initial_offsets is not None and idx < len(initial_offsets):
                 off_mm = initial_offsets[idx]
             elif self._readers:
-                prev_doc = self._readers[-1].document
-                prev_ds = prev_doc.groups[0].primary_ascan_dataset
-                prev_cfg = self._configs[-1]
-                if prev_ds and prev_ds.scan_dimension:
-                    sd = prev_ds.scan_dimension
-                    prev_end = (sd.offset + max(0, sd.quantity - 1) * sd.resolution) * 1000.0 + prev_cfg.scan_offset_mm
-                    cur_ds = doc.groups[0].primary_ascan_dataset
-                    cur_orig = (cur_ds.scan_dimension.offset * 1000.0) if (cur_ds and cur_ds.scan_dimension) else 0.0
-                    # Default to slight 50 mm overlap or direct append
-                    off_mm = round(prev_end - cur_orig, 2)
-                else:
-                    off_mm = 0.0
+                first_doc = self._readers[0].document
+                first_ds = first_doc.groups[0].primary_ascan_dataset
+                first_eff_start = (
+                    (first_ds.scan_dimension.offset * 1000.0) if (first_ds and first_ds.scan_dimension) else 0.0
+                ) + self._configs[0].scan_offset_mm
+                cur_ds = doc.groups[0].primary_ascan_dataset
+                cur_orig_start = (
+                    (cur_ds.scan_dimension.offset * 1000.0) if (cur_ds and cur_ds.scan_dimension) else 0.0
+                )
+                off_mm = round(first_eff_start - cur_orig_start, 2)
             else:
                 off_mm = 0.0
 
-            rev = initial_reverses[idx] if (initial_reverses is not None and idx < len(initial_reverses)) else False
+            skew_val = (
+                initial_skews[idx]
+                if (initial_skews is not None and idx < len(initial_skews))
+                else orig_skew
+            )
+            rev = (
+                initial_reverses[idx]
+                if (initial_reverses is not None and idx < len(initial_reverses))
+                else False
+            )
+
             self._readers.append(reader)
             self._configs.append(
-                MergeSegmentConfig(file_path=p, scan_offset_mm=off_mm, reverse_scan=rev)
+                MergeSegmentConfig(
+                    file_path=p,
+                    scan_offset_mm=off_mm,
+                    skew_angle_deg=skew_val,
+                    original_skew_deg=orig_skew,
+                    reverse_scan=rev,
+                )
             )
             self._cscans.append(cs)
 
         self._rebuild_all()
 
+    def load_demo_dual_sided_weld(self) -> None:
+        """Load realistic Dual-Sided butt weld (Skew 90° + Skew 270°, same starting point 0.0 mm)."""
+        self.close_all_readers()
+        if self._demo_temp_dir is None:
+            self._demo_temp_dir = tempfile.TemporaryDirectory(prefix="opennde_demo_")
+        paths = generate_dual_sided_weld_demo(self._demo_temp_dir.name)
+        self.merge_mode_combo.setCurrentIndex(0)  # AUTO_BY_SKEW
+        self.add_files([paths["side_a"], paths["side_b"]])
+        self.status_message.emit(
+            "Đã nạp mẫu quét mối hàn 2 phía: Side A (Skew 90°) & Side B (Skew 270°) cùng điểm xuất phát 0.0 mm."
+        )
+
     def load_demo_two_pass_weld(self) -> None:
-        """Generate & load a realistic 2-pass butt weld (Pass 1 Forward + Pass 2 Reversed w/ 50 mm overlap)."""
+        """Load realistic sequential 2-pass butt weld (Pass 1 Fwd + Pass 2 Rev, 50 mm overlap)."""
         self.close_all_readers()
         if self._demo_temp_dir is None:
             self._demo_temp_dir = tempfile.TemporaryDirectory(prefix="opennde_demo_")
         paths = generate_multipass_weld_demo(self._demo_temp_dir.name)
+        self.merge_mode_combo.setCurrentIndex(0)  # AUTO_BY_SKEW stitches same-skew 90° passes automatically!
         self.add_files(
             [paths["pass1"], paths["pass2"]],
             initial_offsets=[0.0, 600.0],
             initial_reverses=[False, True],
         )
         self.status_message.emit(
-            "Đã nạp bộ dữ liệu mẫu 2 lần quét mối hàn (Pass 1: 0–650 mm Xuôi | Pass 2: 600–1200 mm Ngược, chồng lấn 50 mm)."
+            "Đã nạp mẫu quét nối tiếp 2 đoạn cùng phía (Pass 1: 0–650 mm Xuôi | Pass 2: 600–1200 mm Ngược, chồng lấn 50 mm)."
         )
+
+    def align_same_start(self) -> None:
+        """Reset all files' Scan Offsets so every file begins at the exact same weld start coordinate."""
+        if not self._readers:
+            return
+        first_ds = self._readers[0].document.groups[0].primary_ascan_dataset
+        first_orig = (first_ds.scan_dimension.offset * 1000.0) if (first_ds and first_ds.scan_dimension) else 0.0
+        target_start = first_orig + self._configs[0].scan_offset_mm
+        for reader, cfg in zip(self._readers, self._configs):
+            ds = reader.document.groups[0].primary_ascan_dataset
+            cur_orig = (ds.scan_dimension.offset * 1000.0) if (ds and ds.scan_dimension) else 0.0
+            cfg.scan_offset_mm = round(target_start - cur_orig, 2)
+        self._custom_cuts_mm.clear()
+        self._rebuild_all()
+        self.status_message.emit(f"Đã căn chỉnh tất cả các file về cùng điểm bắt đầu ({target_start:.1f} mm).")
+
+    def chain_end_to_end(self) -> None:
+        """Convenience helper: set sequential Scan Offsets so files connect end-to-end along the weld."""
+        if len(self._readers) < 2:
+            return
+        cursor_mm = 0.0
+        for idx, (reader, cfg) in enumerate(zip(self._readers, self._configs)):
+            ds = reader.document.groups[0].primary_ascan_dataset
+            sd = ds.scan_dimension if ds else None
+            orig_start = (sd.offset * 1000.0) if sd else 0.0
+            length_mm = (max(0, sd.quantity - 1) * sd.resolution * 1000.0) if sd else 0.0
+            step_mm = (sd.resolution * 1000.0) if sd else 1.0
+            if idx == 0:
+                cursor_mm = orig_start + cfg.scan_offset_mm + length_mm + step_mm
+            else:
+                cfg.scan_offset_mm = round(cursor_mm - orig_start, 2)
+                cursor_mm = cursor_mm + length_mm + step_mm
+        self._custom_cuts_mm.clear()
+        self._rebuild_all()
+        self.status_message.emit("Đã xếp nối tiếp Scan Offset các file theo chiều dài mối hàn.")
 
     def _on_add_files_clicked(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
             self,
-            "Chọn các file .nde để nối",
+            "Chọn các file .nde để gộp",
             "",
             "Evident NDE Files (*.nde *.h5);;All Files (*)",
         )
@@ -437,11 +545,15 @@ class MergeWorkspace(QWidget):
         self._custom_cuts_mm.clear()
         self._rebuild_all()
         self.status_message.emit(
-            "Auto-Align hoàn tất: " + ", ".join(f"Pass {i + 1}: {o:+.1f} mm" for i, o in enumerate(new_offsets))
+            "Auto-Align hoàn tất: " + ", ".join(f"File {i + 1}: {o:+.1f} mm" for i, o in enumerate(new_offsets))
         )
 
+    def _on_merge_mode_changed(self) -> None:
+        self._custom_cuts_mm.clear()
+        self._rebuild_all()
+
     # ------------------------------------------------------------------
-    # Plan, Table, Timeline, and Live Preview Refresh
+    # Plan, Table, Timeline, and Dual-Sided Live Preview Refresh
     # ------------------------------------------------------------------
 
     def _rebuild_all(self) -> None:
@@ -453,7 +565,7 @@ class MergeWorkspace(QWidget):
 
     def _rebuild_plan_and_preview(self) -> None:
         self._rebuild_plan()
-        self._update_table_ranges_only()
+        self._update_table_dynamic_cols()
         self._render_timeline()
         self._render_live_preview()
         self._update_sidebar_summary()
@@ -461,29 +573,73 @@ class MergeWorkspace(QWidget):
     def _rebuild_plan(self) -> None:
         if not self._readers:
             self._plan = None
+            self._bucket_reconstructors = []
             return
         docs = [r.document for r in self._readers]
+        merge_mode: MergeMode = self.merge_mode_combo.currentData()
         self._plan = UnifiedCoordinatePlanner.build_plan(
-            docs, self._configs, custom_cut_points_mm=self._custom_cuts_mm
+            docs,
+            self._configs,
+            merge_mode=merge_mode,
+            custom_cut_points_mm=self._custom_cuts_mm,
         )
-        # Apply suggested gain deltas into configs so gain compensation toggle works immediately
         if len(self._plan.compatibility.suggested_gain_deltas_db) == len(self._configs):
             for cfg, dg in zip(self._configs, self._plan.compatibility.suggested_gain_deltas_db):
                 cfg.gain_compensation_db = dg
 
-        # Configure preview S-Scan reconstructor from primary document
+        # Build shared-bounds SScanReconstructors for EVERY output bucket (so Dual-Sided 90° + 270° renders together!)
         primary_doc = docs[0]
-        ds0 = primary_doc.groups[0].primary_ascan_dataset if primary_doc.groups else None
-        if ds0 is not None:
-            t_mm = primary_doc.primary_specimen.thickness * 1000.0 if primary_doc.primary_specimen else 25.0
-            self._preview_reconstructor = SScanReconstructor(ds0, nx=240, ny=180, thickness_mm=t_mm)
-            ov = compute_weld_overlay(primary_doc.primary_specimen, max_depth_mm=self._preview_reconstructor.w_max_mm)
-            self.preview_sscan.configure_geometry(
-                self._preview_reconstructor,
-                ov,
-                group_name=primary_doc.groups[0].name,
-                modality_label="Seam S-Scan Preview",
+        t_mm = primary_doc.primary_specimen.thickness * 1000.0 if primary_doc.primary_specimen else 25.0
+
+        probe_recons: list[tuple[SScanReconstructor, int]] = []
+        for bucket in self._plan.buckets:
+            rep_idx = bucket.segment_indices[0]
+            rep_ds = docs[rep_idx].groups[0].primary_ascan_dataset if docs[rep_idx].groups else None
+            if rep_ds is None:
+                continue
+            r_tmp = SScanReconstructor(
+                rep_ds,
+                nx=16,
+                ny=16,
+                thickness_mm=t_mm,
+                skew_override_deg=self._configs[rep_idx].effective_skew_deg,
             )
+            probe_recons.append((r_tmp, rep_idx))
+
+        if not probe_recons:
+            self._bucket_reconstructors = []
+            return
+
+        shared_bounds = (
+            min(r.v_min_mm for r, _ in probe_recons),
+            max(r.v_max_mm for r, _ in probe_recons),
+            min(r.w_min_mm for r, _ in probe_recons),
+            max(r.w_max_mm for r, _ in probe_recons),
+        )
+        self._bucket_reconstructors = []
+        for bucket in self._plan.buckets:
+            rep_idx = bucket.segment_indices[0]
+            rep_ds = docs[rep_idx].groups[0].primary_ascan_dataset
+            if rep_ds is None:
+                continue
+            self._bucket_reconstructors.append(
+                SScanReconstructor(
+                    rep_ds,
+                    nx=280,
+                    ny=190,
+                    thickness_mm=t_mm,
+                    skew_override_deg=self._configs[rep_idx].effective_skew_deg,
+                    bounds_mm=shared_bounds,
+                )
+            )
+
+        ov = compute_weld_overlay(primary_doc.primary_specimen, max_depth_mm=shared_bounds[3])
+        if len(self._plan.buckets) > 1:
+            skews = " + ".join(f"{b.skew_angle_deg:.0f}°" for b in self._plan.buckets)
+            title = f"S-SCAN  (Dual-Sided Live Preview: {skews})"
+        else:
+            title = f"S-SCAN  (Stitched Preview — Skew {self._plan.buckets[0].skew_angle_deg:.0f}°)"
+        self.preview_sscan.configure_multi_geometry(self._bucket_reconstructors, ov, title_text=title)
 
     def _populate_table(self) -> None:
         self._suppress_table_signals = True
@@ -504,6 +660,7 @@ class MergeWorkspace(QWidget):
             )
             self.table.setItem(row, 2, QTableWidgetItem(rng_txt))
 
+            # Editable Scan Offset (mm)
             spin = QDoubleSpinBox()
             spin.setRange(-100000.0, 100000.0)
             spin.setDecimals(1)
@@ -512,40 +669,76 @@ class MergeWorkspace(QWidget):
             spin.valueChanged.connect(lambda val, idx=row: self._on_offset_changed(idx, val))
             self.table.setCellWidget(row, 3, spin)
 
+            # Editable Skew (°) selector with 90° / 270° / 0° / 180° presets + custom angle support
+            skew_combo = QComboBox()
+            skew_combo.setEditable(True)
+            presets = [90.0, 270.0, 0.0, 180.0]
+            cur_skew = round(cfg.effective_skew_deg, 1)
+            for ang in presets:
+                skew_combo.addItem(f"{ang:.0f}°", ang)
+            if cur_skew not in presets:
+                skew_combo.addItem(f"{cur_skew:.1f}°", cur_skew)
+            skew_combo.setCurrentText(f"{cur_skew:.0f}°" if cur_skew.is_integer() else f"{cur_skew:.1f}°")
+            skew_combo.currentTextChanged.connect(lambda txt, idx=row: self._on_skew_changed(idx, txt))
+            self.table.setCellWidget(row, 4, skew_combo)
+
+            # Reverse Scan toggle
             chk = QCheckBox("Reversed" if cfg.reverse_scan else "Forward")
             chk.setChecked(cfg.reverse_scan)
             chk.toggled.connect(lambda state, idx=row, box=chk: self._on_reverse_toggled(idx, state, box))
-            self.table.setCellWidget(row, 4, chk)
+            self.table.setCellWidget(row, 5, chk)
 
-            self.table.setItem(row, 5, QTableWidgetItem(f"NDE {doc.detected_version}"))
+            self.table.setItem(row, 6, QTableWidgetItem(f"NDE {doc.detected_version}"))
 
-            if len(self._readers) < 2:
-                st_txt = "Need ≥ 2 files"
-            elif compat_ok:
-                st_txt = "Setup Match OK"
-            else:
-                st_txt = "Mismatch!"
-            st_item = QTableWidgetItem(st_txt)
+            st_item = QTableWidgetItem(self._segment_status_text(row, seg, compat_ok))
             st_item.setForeground(Qt.GlobalColor.green if compat_ok else Qt.GlobalColor.yellow)
-            self.table.setItem(row, 6, st_item)
+            self.table.setItem(row, 7, st_item)
 
         self._suppress_table_signals = False
 
-    def _update_table_ranges_only(self) -> None:
+    def _segment_status_text(self, row: int, seg, compat_ok: bool) -> str:
+        if len(self._readers) < 2:
+            return "Need ≥ 2 files"
+        if not compat_ok:
+            return "Mismatch!"
+        if seg is not None and self._plan:
+            b_idx = seg.bucket_index
+            skew = seg.config.effective_skew_deg
+            return f"GR-{b_idx + 1} (Skew {skew:.0f}°) OK"
+        return "Setup Match OK"
+
+    def _update_table_dynamic_cols(self) -> None:
         if not self._plan:
             return
+        compat_ok = self._plan.compatibility.is_compatible
         for row, seg in enumerate(self._plan.segments):
             if row < self.table.rowCount():
-                item = self.table.item(row, 2)
-                if item:
-                    item.setText(
+                rng_item = self.table.item(row, 2)
+                if rng_item:
+                    rng_item.setText(
                         f"{seg.effective_start_mm:.1f} → {seg.effective_end_mm:.1f} mm ({seg.quantity} pts)"
                     )
+                st_item = self.table.item(row, 7)
+                if st_item:
+                    st_item.setText(self._segment_status_text(row, seg, compat_ok))
+                    st_item.setForeground(Qt.GlobalColor.green if compat_ok else Qt.GlobalColor.yellow)
 
     def _on_offset_changed(self, row: int, val: float) -> None:
         if self._suppress_table_signals or row >= len(self._configs):
             return
         self._configs[row].scan_offset_mm = float(val)
+        self._rebuild_plan_and_preview()
+
+    def _on_skew_changed(self, row: int, text: str) -> None:
+        if self._suppress_table_signals or row >= len(self._configs):
+            return
+        cleaned = text.replace("°", "").strip()
+        try:
+            val = float(cleaned) % 360.0
+        except ValueError:
+            return
+        self._configs[row].skew_angle_deg = val
+        self._custom_cuts_mm.clear()
         self._rebuild_plan_and_preview()
 
     def _on_reverse_toggled(self, row: int, checked: bool, box: QCheckBox) -> None:
@@ -557,7 +750,7 @@ class MergeWorkspace(QWidget):
                 "Xác nhận Đảo chiều Trục Quét (Reverse Scan Axis)",
                 "Khi đảo chiều trục quét cho đoạn này, hãy xác nhận thao tác quét thực tế:\n\n"
                 "• Chọn YES: Kéo ngược bộ gá/encoder nhưng GIỮ NGUYÊN hướng đầu dò (chỉ đảo chiều trục quét U).\n"
-                "• Chọn NO: Đã xoay đầu dò 180° khi quét ngược (góc Skew bị lật sườn trái/phải — cần lưu ý khi phân tích S-Scan).\n",
+                "• Chọn NO: Đã xoay đầu dò 180° khi quét ngược (nên đổi thêm cột Skew 90° ↔ 270° trên bảng).\n",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes,
             )
@@ -584,6 +777,8 @@ class MergeWorkspace(QWidget):
         gap_h = 0.35
 
         ticks: list[tuple[float, str]] = []
+        border_colors = ["#39A8FF", "#FFA839", "#34D399", "#D67BFF"]
+
         for idx, (seg, cs) in enumerate(zip(self._plan.segments, self._cscans)):
             y_base = (n_seg - 1 - idx) * (track_h + gap_h)
             amp = np.nan_to_num(cs.peak_amp_pct, nan=0.0)
@@ -597,19 +792,17 @@ class MergeWorkspace(QWidget):
             self.timeline_plot.addItem(img)
             self._timeline_items.append(img)
 
-            # Label track
-            rev_tag = " [REV]" if seg.config.reverse_scan else ""
-            ticks.append((y_base + 0.5 * track_h, f"Pass {idx + 1}{rev_tag}"))
+            rev_tag = " REV" if seg.config.reverse_scan else ""
+            ticks.append((y_base + 0.5 * track_h, f"File {idx + 1} [{seg.config.effective_skew_deg:.0f}°{rev_tag}]"))
 
-            # Thin cyan border around track
+            b_color = border_colors[seg.bucket_index % len(border_colors)]
             bx = [seg.effective_start_mm, seg.effective_end_mm, seg.effective_end_mm, seg.effective_start_mm, seg.effective_start_mm]
             by = [y_base, y_base, y_base + track_h, y_base + track_h, y_base]
-            border = self.timeline_plot.plot(bx, by, pen=pg.mkPen("#3E6591", width=1.2))
-            self._timeline_items.append(border)
+            self._timeline_items.append(self.timeline_plot.plot(bx, by, pen=pg.mkPen(b_color, width=1.4)))
 
         self.timeline_plot.getAxis("left").setTicks([ticks])
 
-        # Highlight overlap zones + interactive draggable Cut Point lines
+        # Highlight intra-bucket stitch overlap zones + draggable Cut Point sliders
         for ov in self._plan.overlaps:
             reg = pg.LinearRegionItem(
                 values=(ov.start_mm, ov.end_mm),
@@ -654,69 +847,96 @@ class MergeWorkspace(QWidget):
         self._render_live_preview()
 
     def _render_live_preview(self) -> None:
+        for item in self._preview_items:
+            self.preview_cscan_plot.removeItem(item)
+        self._preview_items.clear()
+
         if not self._plan or not self._plan.segments or not self._cscans:
-            self.preview_cscan_img.clear()
             return
 
+        lut = get_lut("OmniScan Classic (White BG)")
         n_total = self._plan.merged_quantity
-        n_sec = self._cscans[0].peak_amp_pct.shape[1]
-        merged_cs = np.zeros((n_total, n_sec), dtype=np.float32)
-        owner = np.full(n_total, -1, dtype=np.int32)
         mode: OverlapMode = self.overlap_combo.currentData()
+        n_buckets = len(self._plan.buckets)
+        track_h = 1.0
+        gap_h = 0.25 if n_buckets > 1 else 0.0
+        ticks: list[tuple[float, str]] = []
 
-        for seg, cs in zip(self._plan.segments, self._cscans):
-            amp = np.nan_to_num(cs.peak_amp_pct, nan=0.0)
-            valid = cs.has_data_mask
-            if seg.config.reverse_scan:
-                amp = amp[::-1, :]
-                valid = valid[::-1, :]
+        for b_idx, bucket in enumerate(self._plan.buckets):
+            rep_cs = self._cscans[bucket.segment_indices[0]]
+            n_sec = rep_cs.peak_amp_pct.shape[1]
+            merged_cs = np.zeros((n_total, n_sec), dtype=np.float32)
+            owner = np.full(n_total, -1, dtype=np.int32)
 
-            s0, s1 = seg.merged_start_idx, seg.merged_end_idx
-            for local_i in range(s1 - s0):
-                g_i = s0 + local_i
-                prev = int(owner[g_i])
-                if prev < 0:
-                    merged_cs[g_i] = amp[local_i]
-                    owner[g_i] = seg.segment_index
-                else:
-                    u_mm = self._plan.u_min_mm + g_i * self._plan.scan_resolution_mm
-                    cut = self._plan.cut_point_between(prev, seg.segment_index)
-                    if mode == OverlapMode.MAX_PEAK:
-                        merged_cs[g_i] = np.maximum(merged_cs[g_i], amp[local_i])
-                    elif mode == OverlapMode.VALID_DATA_PRIORITY:
-                        if cut is not None and u_mm >= cut:
-                            merged_cs[g_i] = np.where(valid[local_i], amp[local_i], merged_cs[g_i])
-                            owner[g_i] = seg.segment_index
-                        else:
-                            # Keep prev where non-zero, fill zeros from new
-                            merged_cs[g_i] = np.where(merged_cs[g_i] > 0.1, merged_cs[g_i], amp[local_i])
+            for s_idx in bucket.segment_indices:
+                seg = self._plan.segments[s_idx]
+                cs = self._cscans[s_idx]
+                amp = np.nan_to_num(cs.peak_amp_pct, nan=0.0)
+                valid = cs.has_data_mask
+                if seg.config.reverse_scan:
+                    amp = amp[::-1, :]
+                    valid = valid[::-1, :]
+
+                s0, s1 = seg.merged_start_idx, seg.merged_end_idx
+                for local_i in range(s1 - s0):
+                    g_i = s0 + local_i
+                    prev = int(owner[g_i])
+                    if prev < 0:
+                        merged_cs[g_i] = amp[local_i]
+                        owner[g_i] = s_idx
                     else:
-                        if cut is not None and u_mm >= cut:
-                            merged_cs[g_i] = amp[local_i]
-                            owner[g_i] = seg.segment_index
+                        u_mm = self._plan.u_min_mm + g_i * self._plan.scan_resolution_mm
+                        cut = self._plan.cut_point_between(prev, s_idx)
+                        if mode == OverlapMode.MAX_PEAK:
+                            merged_cs[g_i] = np.maximum(merged_cs[g_i], amp[local_i])
+                        elif mode == OverlapMode.VALID_DATA_PRIORITY:
+                            if cut is not None and u_mm >= cut:
+                                merged_cs[g_i] = np.where(valid[local_i], amp[local_i], merged_cs[g_i])
+                                owner[g_i] = s_idx
+                            else:
+                                merged_cs[g_i] = np.where(merged_cs[g_i] > 0.1, merged_cs[g_i], amp[local_i])
+                        else:
+                            if cut is not None and u_mm >= cut:
+                                merged_cs[g_i] = amp[local_i]
+                                owner[g_i] = s_idx
 
-        y_coords = self._cscans[0].secondary_coords
-        y0 = float(y_coords[0])
-        y1 = float(y_coords[-1]) if y_coords.size > 1 else y0 + 1.0
-        self.preview_cscan_img.setImage(merged_cs, autoLevels=False)
-        self.preview_cscan_img.setRect(
-            QRectF(
-                self._plan.u_min_mm,
-                y0,
-                max(1.0, self._plan.u_max_mm - self._plan.u_min_mm),
-                max(1e-3, y1 - y0),
-            )
-        )
+            if n_buckets == 1:
+                y_coords = rep_cs.secondary_coords
+                y0 = float(y_coords[0])
+                y1 = float(y_coords[-1]) if y_coords.size > 1 else y0 + 1.0
+                img = pg.ImageItem(merged_cs)
+                img.setLookupTable(lut)
+                img.setLevels((0.0, 100.0))
+                img.setRect(QRectF(self._plan.u_min_mm, y0, max(1.0, self._plan.total_length_mm), max(1e-3, y1 - y0)))
+                self.preview_cscan_plot.addItem(img)
+                self._preview_items.append(img)
+                self.preview_cscan_plot.getAxis("left").setTicks(None)
+                self.preview_cscan_plot.setLabel("left", rep_cs.secondary_label, color="#9CE67E")
+                self.preview_cscan_plot.setYRange(y0, y1, padding=0.02)
+            else:
+                y_base = (n_buckets - 1 - b_idx) * (track_h + gap_h)
+                img = pg.ImageItem(merged_cs)
+                img.setLookupTable(lut)
+                img.setLevels((0.0, 100.0))
+                img.setRect(QRectF(self._plan.u_min_mm, y_base, max(1.0, self._plan.total_length_mm), track_h))
+                self.preview_cscan_plot.addItem(img)
+                self._preview_items.append(img)
+                ticks.append((y_base + 0.5 * track_h, f"GR-{b_idx + 1} [{bucket.skew_angle_deg:.0f}°]"))
+
+        if n_buckets > 1:
+            self.preview_cscan_plot.setLabel("left", "Merged Groups", color="#9CE67E")
+            self.preview_cscan_plot.getAxis("left").setTicks([ticks])
+            self.preview_cscan_plot.setYRange(-0.15, n_buckets * (track_h + gap_h), padding=0.0)
+
         self.preview_cscan_plot.setXRange(self._plan.u_min_mm, self._plan.u_max_mm, padding=0.01)
-        self.preview_cscan_plot.setYRange(y0, y1, padding=0.02)
 
-        # Place preview cursor at first overlap cut-point if not yet placed in range
         if not (self._plan.u_min_mm <= self._preview_cursor_mm <= self._plan.u_max_mm) or self._preview_cursor_mm == 0.0:
-            self._preview_cursor_mm = (
-                self._plan.overlaps[0].cut_point_mm
-                if self._plan.overlaps
-                else 0.5 * (self._plan.u_min_mm + self._plan.u_max_mm)
-            )
+            if self._plan.overlaps:
+                self._preview_cursor_mm = self._plan.overlaps[0].cut_point_mm
+            else:
+                # Place cursor on an interesting position (~33% along weld where flaws often appear)
+                self._preview_cursor_mm = self._plan.u_min_mm + 0.33 * self._plan.total_length_mm
+
         self.preview_cursor.blockSignals(True)
         self.preview_cursor.setValue(self._preview_cursor_mm)
         self.preview_cursor.blockSignals(False)
@@ -735,51 +955,63 @@ class MergeWorkspace(QWidget):
         self._update_preview_sscan(self._preview_cursor_mm)
 
     def _update_preview_sscan(self, u_mm: float) -> None:
-        if not self._plan or self._preview_reconstructor is None:
+        if not self._plan or not self._bucket_reconstructors:
             return
-        # Find which segment owns u_mm
-        chosen_seg = None
-        for seg in self._plan.segments:
-            if seg.effective_start_mm <= u_mm <= seg.effective_end_mm:
-                if chosen_seg is None:
-                    chosen_seg = seg
-                else:
-                    cut = self._plan.cut_point_between(chosen_seg.segment_index, seg.segment_index)
-                    if cut is not None and u_mm >= cut:
+
+        images = []
+        beam_indices = []
+        active_labels: list[str] = []
+
+        for b_idx, (bucket, recon) in enumerate(zip(self._plan.buckets, self._bucket_reconstructors)):
+            chosen_seg = None
+            for s_idx in bucket.segment_indices:
+                seg = self._plan.segments[s_idx]
+                if seg.effective_start_mm <= u_mm <= seg.effective_end_mm:
+                    if chosen_seg is None:
                         chosen_seg = seg
-        if chosen_seg is None:
-            return
+                    else:
+                        cut = self._plan.cut_point_between(chosen_seg.segment_index, seg.segment_index)
+                        if cut is not None and u_mm >= cut:
+                            chosen_seg = seg
 
-        local_idx = int(
-            round((u_mm - chosen_seg.effective_start_mm) / max(self._plan.scan_resolution_mm, 1e-6))
-        )
-        local_idx = int(np.clip(local_idx, 0, chosen_seg.quantity - 1))
-        src_idx = (chosen_seg.quantity - 1 - local_idx) if chosen_seg.config.reverse_scan else local_idx
+            if chosen_seg is None:
+                continue
 
-        reader = self._readers[chosen_seg.segment_index]
-        ds = reader.document.groups[0].primary_ascan_dataset
-        if ds is None:
-            return
-        raw_slice = reader.read_scan_slice(ds, src_idx)
-        sscan = self._preview_reconstructor.reconstruct(raw_slice)
-        mid_beam = (len(ds.beam_dimension.beams) // 2) if ds.beam_dimension else 0
-        self.preview_sscan.update_sscan(sscan, mid_beam)
-        self.preview_sscan.info_label.setText(
-            f"Pass #{chosen_seg.segment_index + 1} @ {u_mm:.1f} mm"
-        )
+            local_idx = int(
+                round((u_mm - chosen_seg.effective_start_mm) / max(self._plan.scan_resolution_mm, 1e-6))
+            )
+            local_idx = int(np.clip(local_idx, 0, chosen_seg.quantity - 1))
+            src_idx = (chosen_seg.quantity - 1 - local_idx) if chosen_seg.config.reverse_scan else local_idx
+
+            reader = self._readers[chosen_seg.segment_index]
+            ds = reader.document.groups[0].primary_ascan_dataset
+            if ds is None:
+                continue
+            raw_slice = reader.read_scan_slice(ds, src_idx)
+            images.append(recon.reconstruct(raw_slice))
+            mid_beam = (len(ds.beam_dimension.beams) // 2) if ds.beam_dimension else 0
+            beam_indices.append(mid_beam)
+            active_labels.append(f"GR-{b_idx + 1} ({bucket.skew_angle_deg:.0f}°)")
+
+        if images:
+            self.preview_sscan.update_multi_sscan(images, beam_indices)
+            self.preview_sscan.info_label.setText(f"{' + '.join(active_labels)} @ {u_mm:.1f} mm")
 
     def _update_sidebar_summary(self) -> None:
         if not self._plan or not self._plan.segments:
-            self.stats_label.setText("Chưa có dữ liệu. Thêm tối thiểu 2 file .nde để nối.")
+            self.stats_label.setText(
+                "Chưa có dữ liệu. Thêm tối thiểu 2 file .nde để gộp (mặc định cùng điểm xuất phát)."
+            )
             self.compat_label.setText("")
             self.btn_export.setEnabled(False)
             return
 
         p = self._plan
+        buckets_str = ", ".join(f"GR-{b.bucket_index + 1} ({b.label})" for b in p.buckets)
         ov_summary = (
             ", ".join(f"{o.start_mm:.0f}–{o.end_mm:.0f} mm (cut {o.cut_point_mm:.1f})" for o in p.overlaps)
             if p.overlaps
-            else "Không có"
+            else "Không có (Tách Group độc lập)" if p.is_multi_group_merge else "Không có"
         )
         gap_summary = (
             ", ".join(f"{g[0]:.0f}–{g[1]:.0f} mm" for g in p.gaps)
@@ -787,22 +1019,25 @@ class MergeWorkspace(QWidget):
             else "Không có (Liên tục 100%)"
         )
         self.stats_label.setText(
-            f"• Tổng chiều dài mối hàn: {p.total_length_mm:.1f} mm ({p.u_min_mm:.1f} → {p.u_max_mm:.1f} mm)\n"
-            f"• Số bước quét sau nối: {p.merged_quantity} pts (Δ = {p.scan_resolution_mm:.2f} mm)\n"
-            f"• Số nhóm dữ liệu (Groups): {p.compatibility.group_count}\n"
-            f"• Vùng chồng lấn (Overlap): {ov_summary}\n"
+            f"• Chiều dài trục quét: {p.total_length_mm:.1f} mm ({p.u_min_mm:.1f} → {p.u_max_mm:.1f} mm)\n"
+            f"• Số bước quét: {p.merged_quantity} pts (Δ = {p.scan_resolution_mm:.2f} mm)\n"
+            f"• Output Groups ({p.compatibility.group_count}): {buckets_str}\n"
+            f"• Vùng chồng lấn cùng Group: {ov_summary}\n"
             f"• Khoảng trống (Gap): {gap_summary}"
         )
+
+        # Enable Overlap Mode combo only when intra-bucket overlaps exist
+        self.overlap_combo.setEnabled(len(p.overlaps) > 0 or not p.is_multi_group_merge)
 
         msgs: list[str] = []
         if p.compatibility.hard_errors:
             msgs.append("LỖI KHÔNG TƯƠNG THÍCH:\n" + "\n".join("✗ " + e for e in p.compatibility.hard_errors))
             self.compat_label.setStyleSheet("color: #FF6B6B; font-size: 11px; border: none;")
         elif p.compatibility.soft_warnings:
-            msgs.append("LƯU Ý CHUẨN HÓA:\n" + "\n".join("⚠ " + w for w in p.compatibility.soft_warnings))
-            self.compat_label.setStyleSheet("color: #F5C36A; font-size: 11px; border: none;")
+            msgs.append("THÔNG TIN GỘP & CHUẨN HÓA:\n" + "\n".join("• " + w for w in p.compatibility.soft_warnings))
+            self.compat_label.setStyleSheet("color: #79C7FF; font-size: 11px; border: none;")
         else:
-            msgs.append("✓ Toàn bộ thông số Setup giữa các lần quét khớp hoàn toàn.")
+            msgs.append("✓ Toàn bộ thông số Setup tương thích hoàn toàn.")
             self.compat_label.setStyleSheet("color: #34D399; font-size: 11px; border: none;")
 
         self.compat_label.setText("\n".join(msgs))
@@ -815,10 +1050,11 @@ class MergeWorkspace(QWidget):
     def _on_export_clicked(self) -> None:
         if not self._plan or not self._plan.compatibility.is_compatible:
             return
-        default_name = f"Merged_Weld_{self._plan.total_length_mm:.0f}mm_NDE44.nde"
+        mode_tag = "DualSided" if self._plan.is_multi_group_merge else "Stitched"
+        default_name = f"Merged_{mode_tag}_{self._plan.total_length_mm:.0f}mm_NDE44.nde"
         out_str, _ = QFileDialog.getSaveFileName(
             self,
-            "Lưu file mối hàn sau khi nối (Chuẩn Evident NDE v4.4.0)",
+            "Lưu file mối hàn sau khi gộp (Chuẩn Evident NDE v4.4.0)",
             default_name,
             "Evident NDE Files (*.nde)",
         )
@@ -829,6 +1065,7 @@ class MergeWorkspace(QWidget):
             out_path = out_path.with_suffix(".nde")
 
         opts = MergeExportOptions(
+            merge_mode=self.merge_mode_combo.currentData(),
             overlap_mode=self.overlap_combo.currentData(),
             private_mode=(
                 PrivateGroupMode.PRESERVE_PRIMARY_PRIVATE
@@ -841,7 +1078,7 @@ class MergeWorkspace(QWidget):
         self.btn_export.setEnabled(False)
         self.progress_bar.setVisible(True)
         self.progress_bar.setValue(0)
-        self.progress_status.setText("Đang khởi chạy tiến trình nối HDF5...")
+        self.progress_status.setText("Đang khởi chạy tiến trình gộp HDF5...")
 
         self._worker = _MergeExportWorker(list(self._configs), out_path, opts)
         self._worker.progress.connect(self._on_export_progress)
@@ -856,21 +1093,27 @@ class MergeWorkspace(QWidget):
     def _on_export_done(self, res: MergeExportResult) -> None:
         self.btn_export.setEnabled(True)
         self.progress_bar.setValue(100)
-        self.progress_status.setText(f"Xuất thành công trong {res.elapsed_seconds:.2f}s — Chuẩn Evident NDE v4.4.0 Valid!")
-        self.status_message.emit(f"Đã xuất file nối chuẩn NDE v4.4.0: {res.output_path}")
+        self.progress_status.setText(
+            f"Xuất thành công trong {res.elapsed_seconds:.2f}s — Chuẩn Evident NDE v4.4.0 Valid!"
+        )
+        self.status_message.emit(f"Đã xuất file gộp chuẩn NDE v4.4.0: {res.output_path}")
 
-        priv_str = "Đã bảo toàn nhóm /Private gốc (OmniPC Mode)" if res.preserved_private else "Chuẩn mở /Properties + /Public thuần túy"
+        priv_str = (
+            "Đã bảo toàn nhóm /Private gốc (OmniPC Mode)"
+            if res.preserved_private
+            else "Chuẩn mở /Properties + /Public thuần túy"
+        )
         reply = QMessageBox.information(
             self,
-            "Nối File Thành Công — Evident NDE v4.4.0",
+            "Gộp File Thành Công — Evident NDE v4.4.0",
             f"Đã xuất file mối hàn hợp nhất thành công!\n\n"
             f"• Đường dẫn: {res.output_path}\n"
             f"• Chiều dài mối hàn: {res.plan.total_length_mm:.1f} mm ({res.plan.merged_quantity} bước quét)\n"
-            f"• Số Group / Dataset đã nối: {res.groups_merged} groups / {res.datasets_merged} datasets\n"
+            f"• Số Group / Dataset đầu ra: {res.groups_merged} groups / {res.datasets_merged} datasets\n"
             f"• Kiểm định Schema 4.4.0: HỢP LỆ 100%\n"
             f"• Chế độ /Private: {priv_str}\n"
             f"• Thời gian xử lý: {res.elapsed_seconds:.2f} giây\n\n"
-            f"Bạn có muốn mở ngay file vừa nối trong giao diện Phân tích A-B-C-S không?",
+            f"Bạn có muốn mở ngay file vừa gộp trong giao diện Phân tích A-B-C-S (hỗ trợ xem đồng thời 2 phía) không?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
         )
@@ -880,5 +1123,5 @@ class MergeWorkspace(QWidget):
     def _on_export_failed(self, err: str) -> None:
         self.btn_export.setEnabled(True)
         self.progress_bar.setVisible(False)
-        self.progress_status.setText("Lỗi khi nối file.")
-        QMessageBox.critical(self, "Lỗi Xuất File Nối .nde", err)
+        self.progress_status.setText("Lỗi khi gộp file.")
+        QMessageBox.critical(self, "Lỗi Xuất File Gộp .nde", err)

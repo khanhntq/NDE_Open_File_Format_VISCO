@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "opennde-studio"
-version = "1.0.0"
+version = "1.1.0"
 description = "OpenNDE Studio — Windows NDT Data Inspection & Multi-Pass Weld File Merge Suite (Evident NDE v4.4.0)"
 readme = "README.md"
 requires-python = ">=3.12"

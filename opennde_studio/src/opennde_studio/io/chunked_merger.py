@@ -1,4 +1,11 @@
-"""Memory-bounded Chunked HDF5 Hyperslab Merger producing Evident NDE v4.4.0 compliant .nde files."""
+"""Memory-bounded Chunked HDF5 Hyperslab Merger producing Evident NDE v4.4.0 compliant .nde files.
+
+Supports:
+- Dual-Sided / Opposite-Skew Multi-Group Merge (e.g. Skew 90° + Skew 270° starting at 0 mm or shifted via Scan Offset),
+  with full Evident NDE v4.4.0 ID remapping (groups, probes, wedges, HDF5 paths, beam skewAngle & mirrored vCoordinateOffset).
+- Sequential Single-Group Stitch Merge (same skew passes with Scan Offset, Reverse Scan, Overlap modes, and Gap Fill).
+- Hybrid 4-file merges (e.g., 2 sequential passes on Skew 90° + 2 sequential passes on Skew 270° -> 2 continuous Groups!).
+"""
 
 from __future__ import annotations
 
@@ -14,14 +21,18 @@ import h5py
 import numpy as np
 
 from opennde_studio.dsp.merge_planner import (
+    GroupBucket,
+    MergeMode,
     MergePlan,
     MergeSegmentConfig,
     OverlapMode,
     PlannedSegment,
     PrivateGroupMode,
     UnifiedCoordinatePlanner,
+    detect_document_skew,
 )
 from opennde_studio.dsp.scaling import apply_gain_offset_raw
+from opennde_studio.dsp.sscan_reconstruct import skew_flips_v_axis
 from opennde_studio.io.hdf5_reader import NdeFileReader
 from opennde_studio.io.schema_upgrader import Nde44Upgrader
 from opennde_studio.io.validator import NdeSchemaValidator
@@ -34,6 +45,7 @@ ProgressCallback = Callable[[float, str], None]
 class MergeExportOptions:
     """Configuration options for exporting a merged Evident NDE v4.4.0 file."""
 
+    merge_mode: MergeMode = MergeMode.AUTO_BY_SKEW
     overlap_mode: OverlapMode = OverlapMode.CUT_POINT
     private_mode: PrivateGroupMode = PrivateGroupMode.CLEAN_NDE_44
     apply_gain_compensation: bool = False
@@ -86,13 +98,22 @@ class Hdf5ChunkedMerger:
                 progress_cb(0.02, "Đang mở và kiểm tra cấu trúc các file .nde...")
 
             docs: list[NdeDocument] = []
+            norm_cfgs: list[MergeSegmentConfig] = []
             for cfg in active_cfgs:
                 r = NdeFileReader(cfg.file_path)
-                docs.append(r.open())
+                doc = r.open()
+                docs.append(doc)
                 readers.append(r)
+                # Ensure original_skew_deg is accurately populated from the file if caller didn't set it
+                c_copy = copy.copy(cfg)
+                c_copy.original_skew_deg = detect_document_skew(doc)
+                norm_cfgs.append(c_copy)
 
             plan = UnifiedCoordinatePlanner.build_plan(
-                docs, active_cfgs, custom_cut_points_mm=opts.custom_cut_points_mm
+                docs,
+                norm_cfgs,
+                merge_mode=opts.merge_mode,
+                custom_cut_points_mm=opts.custom_cut_points_mm,
             )
             if not plan.compatibility.is_compatible:
                 raise ValueError(
@@ -103,19 +124,20 @@ class Hdf5ChunkedMerger:
             primary_doc = docs[0]
             primary_reader = readers[0]
 
-            # Build upgraded Evident NDE 4.4.0 Setup & Properties metadata
             if progress_cb:
-                progress_cb(0.08, "Đang chuẩn hóa metadata Setup & Properties sang Evident NDE v4.4.0...")
+                progress_cb(0.08, "Đang chuẩn hóa metadata Multi-Group Setup & Properties sang Evident NDE v4.4.0...")
 
-            upgraded_setup, upgrade_notes = Nde44Upgrader.upgrade_setup(
-                primary_doc.raw_setup, h5_file=primary_reader.h5
+            upgraded_setup, group_jobs, upgrade_notes = cls._build_merged_setup_44(
+                docs=docs,
+                readers=readers,
+                plan=plan,
             )
-            cls._update_setup_for_merged_grid(upgraded_setup, plan)
 
+            bucket_desc = ", ".join(b.label for b in plan.buckets)
             desc = opts.description or (
-                f"Merged {len(plan.segments)} weld scan passes "
-                f"({plan.u_min_mm:.1f} to {plan.u_max_mm:.1f} mm, "
-                f"overlap={opts.overlap_mode.value}) via OpenNDE Studio"
+                f"Merged {len(plan.segments)} weld files [{bucket_desc}] "
+                f"({plan.u_min_mm:.1f} to {plan.u_max_mm:.1f} mm, mode={opts.merge_mode.value}) "
+                "via OpenNDE Studio"
             )
             upgraded_props = Nde44Upgrader.upgrade_properties(
                 primary_doc.raw_properties,
@@ -125,13 +147,11 @@ class Hdf5ChunkedMerger:
                 methods=primary_doc.properties.methods,
             )
 
-            # Precompute total chunk units for smooth progress bar
-            total_datasets = sum(len(g.datasets) for g in primary_doc.groups)
+            total_datasets = sum(len(job["ref_group"].datasets) for job in group_jobs)
             done_datasets = 0
             preserved_private = False
 
             with h5py.File(tmp_path, "w") as dst_h5:
-                # 1. Write /Properties and /Public/Setup JSON datasets
                 props_bytes = json.dumps(upgraded_props, indent=2).encode("utf-8")
                 setup_bytes = json.dumps(upgraded_setup, indent=2).encode("utf-8")
                 dst_h5.create_dataset(
@@ -146,15 +166,21 @@ class Hdf5ChunkedMerger:
                     dtype=h5py.string_dtype("utf-8", len(setup_bytes)),
                 )
 
-                # 2. Stream-merge every Group & Dataset (pairing Amplitude + Status for MAX_PEAK / VALID_DATA)
-                for g_idx, ref_group in enumerate(primary_doc.groups):
-                    src_groups = [d.groups[g_idx] for d in docs]
-                    upgraded_group = upgraded_setup["groups"][g_idx]
+                # Stream-merge every output Group (each bucket streams its own segments onto unified grid!)
+                for job in group_jobs:
+                    b_seg_indices: list[int] = job["bucket_seg_indices"]
+                    b_readers = [readers[i] for i in b_seg_indices]
+                    b_src_groups = [docs[i].groups[job["local_group_idx"]] for i in b_seg_indices]
+                    b_planned_segs = [plan.segments[i] for i in b_seg_indices]
+                    ref_group: GroupInfo = job["ref_group"]
+                    upgraded_group: dict[str, Any] = job["upgraded_group"]
+
                     cls._merge_group_datasets(
                         dst_h5=dst_h5,
-                        readers=readers,
+                        readers=b_readers,
                         ref_group=ref_group,
-                        src_groups=src_groups,
+                        src_groups=b_src_groups,
+                        planned_segments=b_planned_segs,
                         upgraded_group=upgraded_group,
                         plan=plan,
                         opts=opts,
@@ -164,7 +190,6 @@ class Hdf5ChunkedMerger:
                     )
                     done_datasets += len(ref_group.datasets)
 
-                # 3. Optional /Private preservation for OmniPC backward-compatibility tests
                 if (
                     opts.private_mode == PrivateGroupMode.PRESERVE_PRIMARY_PRIVATE
                     and primary_doc.has_private_group
@@ -175,7 +200,6 @@ class Hdf5ChunkedMerger:
                     primary_reader.h5.copy(primary_doc.private_root_name, dst_h5, name="Private")
                     preserved_private = True
 
-                # 4. Strict NDE v4.4.0 Schema & HDF5 consistency gate BEFORE committing final file
                 if progress_cb:
                     progress_cb(0.94, "Đang xác thực chuẩn Evident NDE v4.4.0 (JSON Schema + HDF5 shape)...")
                 validation = NdeSchemaValidator.validate_all(
@@ -190,7 +214,6 @@ class Hdf5ChunkedMerger:
                         + "\n- ".join(validation.errors)
                     )
 
-            # Atomic commit on Windows / Linux
             os.replace(tmp_path, out_path)
             if progress_cb:
                 progress_cb(1.0, f"Hoàn tất xuất file chuẩn NDE v4.4.0: {out_path.name}")
@@ -199,7 +222,7 @@ class Hdf5ChunkedMerger:
                 output_path=out_path,
                 validation=validation,
                 plan=plan,
-                groups_merged=len(primary_doc.groups),
+                groups_merged=len(group_jobs),
                 datasets_merged=total_datasets,
                 preserved_private=preserved_private,
                 upgrade_notes=upgrade_notes,
@@ -216,37 +239,253 @@ class Hdf5ChunkedMerger:
             for r in readers:
                 r.close()
 
-    @staticmethod
-    def _update_setup_for_merged_grid(setup: dict[str, Any], plan: MergePlan) -> None:
-        """Update scan-axis quantity & offset consistently in dataMappings, datasets, and specimen."""
+    # ------------------------------------------------------------------
+    # Multi-Group Evident NDE v4.4.0 Setup Assembler & ID Remapper
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def _build_merged_setup_44(
+        cls,
+        *,
+        docs: list[NdeDocument],
+        readers: list[NdeFileReader],
+        plan: MergePlan,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
+        """Build a valid Evident NDE v4.4.0 Setup dict covering all output group buckets."""
+        base_setup, all_notes = Nde44Upgrader.upgrade_setup(docs[0].raw_setup, h5_file=readers[0].h5)
+
         u_min_m = plan.u_min_mm / 1000.0
         qty = plan.merged_quantity
         axis_name = plan.scan_axis_name
+        total_len_m = plan.total_length_mm / 1000.0
 
-        # 1. Update dataMappings discreteGrid dimensions
-        for dm in setup.get("dataMappings", []):
+        # Ensure dataMappings[0] reflects unified global weld grid
+        for dm in base_setup.get("dataMappings", []):
             dg = dm.get("discreteGrid")
             if isinstance(dg, dict):
                 for dim in dg.get("dimensions", []):
                     if dim.get("axis") == axis_name:
                         dim["quantity"] = qty
                         dim["offset"] = u_min_m
+        default_dm_id = int(base_setup["dataMappings"][0]["id"]) if base_setup.get("dataMappings") else 0
 
-        # 2. Update every group's datasets dimensions
-        for grp in setup.get("groups", []):
-            for ds in grp.get("datasets", []):
-                for dim in ds.get("dimensions", []):
-                    if dim.get("axis") == axis_name:
-                        dim["quantity"] = qty
-                        dim["offset"] = u_min_m
-
-        # 3. Expand plate/pipe specimen length if smaller than merged weld length
-        total_len_m = plan.total_length_mm / 1000.0
-        for spec in setup.get("specimens", []):
+        # Expand specimen length if needed
+        for spec in base_setup.get("specimens", []):
             for geom_key in ("plateGeometry", "pipeGeometry"):
                 geom = spec.get(geom_key)
                 if isinstance(geom, dict) and "length" in geom:
                     geom["length"] = max(float(geom["length"]), total_len_m)
+
+        primary_acq_id = (
+            int(base_setup["acquisitionUnits"][0]["id"])
+            if base_setup.get("acquisitionUnits")
+            else 0
+        )
+
+        # Single-bucket fast path (preserves primary probes/wedges directly, still applies skew override if edited!)
+        if len(plan.buckets) == 1:
+            bucket = plan.buckets[0]
+            rep_idx = bucket.segment_indices[0]
+            rep_cfg = plan.segments[rep_idx].config
+            if rep_cfg.skew_modified:
+                cls._apply_skew_to_wedges_and_groups(
+                    base_setup.get("wedges", []),
+                    base_setup.get("groups", []),
+                    orig_skew=rep_cfg.original_skew_deg,
+                    target_skew=rep_cfg.effective_skew_deg,
+                )
+                all_notes.append(
+                    f"Applied Skew override {rep_cfg.original_skew_deg:.0f}° → {rep_cfg.effective_skew_deg:.0f}° "
+                    f"(vOffset mirrored={rep_cfg.flips_v_coordinate})."
+                )
+            for grp in base_setup.get("groups", []):
+                cls._update_group_scan_dims(grp, axis_name, qty, u_min_m)
+
+            jobs = [
+                {
+                    "bucket_seg_indices": bucket.segment_indices,
+                    "local_group_idx": g_idx,
+                    "ref_group": docs[rep_idx].groups[g_idx],
+                    "upgraded_group": base_setup["groups"][g_idx],
+                }
+                for g_idx in range(len(docs[rep_idx].groups))
+            ]
+            return base_setup, jobs, all_notes
+
+        # Multi-Group Assembly (e.g., Dual-Sided Skew 90° + Skew 270°, or Separate Groups)
+        merged_wedges: list[dict[str, Any]] = []
+        merged_probes: list[dict[str, Any]] = []
+        merged_groups: list[dict[str, Any]] = []
+        jobs: list[dict[str, Any]] = []
+
+        next_wedge_id = 0
+        next_probe_id = 0
+        next_group_id = 0
+
+        for bucket in plan.buckets:
+            rep_idx = bucket.segment_indices[0]
+            rep_doc = docs[rep_idx]
+            rep_cfg = plan.segments[rep_idx].config
+            b_setup, b_notes = Nde44Upgrader.upgrade_setup(rep_doc.raw_setup, h5_file=readers[rep_idx].h5)
+            all_notes.extend(b_notes)
+
+            # 1. Clone & remap wedges for this bucket
+            wedge_id_map: dict[int, int] = {}
+            bucket_wedges: list[dict[str, Any]] = []
+            for w in copy.deepcopy(b_setup.get("wedges", [])):
+                old_wid = int(w.get("id", 0))
+                new_wid = next_wedge_id
+                next_wedge_id += 1
+                wedge_id_map[old_wid] = new_wid
+                w["id"] = new_wid
+                if isinstance(w.get("positioning"), dict):
+                    w["positioning"]["specimenId"] = int(base_setup["specimens"][0]["id"]) if base_setup.get("specimens") else 0
+                    w["positioning"]["surfaceId"] = 0
+                bucket_wedges.append(w)
+
+            # 2. Clone & remap probes for this bucket
+            probe_id_map: dict[int, int] = {}
+            for p in copy.deepcopy(b_setup.get("probes", [])):
+                old_pid = int(p.get("id", 0))
+                new_pid = next_probe_id
+                next_probe_id += 1
+                probe_id_map[old_pid] = new_pid
+                p["id"] = new_pid
+                wa = p.get("wedgeAssociation")
+                if isinstance(wa, dict) and "wedgeId" in wa:
+                    wa["wedgeId"] = wedge_id_map.get(int(wa["wedgeId"]), 0)
+                for p_key in ("phasedArrayLinear", "phasedArrayMatrix", "conventionalRound", "conventionalRectangular", "eddyCurrentProbe"):
+                    body = p.get(p_key)
+                    if isinstance(body, dict):
+                        for elem in body.get("elements", []):
+                            if isinstance(elem, dict) and "acquisitionUnitId" in elem:
+                                elem["acquisitionUnitId"] = primary_acq_id
+                merged_probes.append(p)
+
+            # 3. Clone & remap groups for this bucket
+            bucket_groups: list[dict[str, Any]] = []
+            group_id_map: dict[int, int] = {}
+            for g in copy.deepcopy(b_setup.get("groups", [])):
+                old_gid = int(g.get("id", 0))
+                new_gid = next_group_id
+                next_group_id += 1
+                group_id_map[old_gid] = new_gid
+                g["id"] = new_gid
+                orig_name = str(g.get("name", f"GR-{new_gid + 1}"))
+                skew_tag = f"Skew {rep_cfg.effective_skew_deg:.0f}°"
+                if skew_tag not in orig_name:
+                    g["name"] = f"{orig_name} [{skew_tag}]"
+
+                # Remap dataset paths to /Public/Groups/<new_gid>/Datasets/<ds_id>-<dataClass>
+                for ds in g.get("datasets", []):
+                    ds_id = int(ds.get("id", 0))
+                    ds_cls = str(ds.get("dataClass", "AScanAmplitude"))
+                    ds["path"] = f"/Public/Groups/{new_gid}/Datasets/{ds_id}-{ds_cls}"
+                cls._update_group_scan_dims(g, axis_name, qty, u_min_m)
+
+                # Remap process references (probeId, dataMappingId, groupId)
+                for proc in g.get("processes", []):
+                    proc["dataMappingId"] = default_dm_id
+                    for inp in proc.get("inputs", []):
+                        if isinstance(inp, dict) and "groupId" in inp:
+                            inp["groupId"] = group_id_map.get(int(inp["groupId"]), new_gid)
+                    for ut_key in ("ultrasonicPhasedArray", "ultrasonicConventional", "ultrasonicMatrixCapture", "totalFocusingMethod"):
+                        ut_obj = proc.get(ut_key)
+                        if not isinstance(ut_obj, dict):
+                            continue
+                        for mode_key in ("pulseEcho", "pitchCatch", "tandem"):
+                            mode_obj = ut_obj.get(mode_key)
+                            if not isinstance(mode_obj, dict):
+                                continue
+                            for pk in ("probeId", "pulserProbeId", "receiverProbeId"):
+                                if pk in mode_obj:
+                                    mode_obj[pk] = probe_id_map.get(int(mode_obj[pk]), 0)
+                bucket_groups.append(g)
+
+            # Apply skew override (and automatic vCoordinateOffset mirror across V=0 when crossing 90° ↔ 270°)
+            if rep_cfg.skew_modified:
+                cls._apply_skew_to_wedges_and_groups(
+                    bucket_wedges,
+                    bucket_groups,
+                    orig_skew=rep_cfg.original_skew_deg,
+                    target_skew=rep_cfg.effective_skew_deg,
+                )
+                all_notes.append(
+                    f"Bucket '{bucket.label}': Applied Skew {rep_cfg.original_skew_deg:.0f}° → "
+                    f"{rep_cfg.effective_skew_deg:.0f}° (vOffset mirrored={rep_cfg.flips_v_coordinate})."
+                )
+
+            merged_wedges.extend(bucket_wedges)
+            merged_groups.extend(bucket_groups)
+
+            for local_g_idx, ug in enumerate(bucket_groups):
+                jobs.append(
+                    {
+                        "bucket_seg_indices": bucket.segment_indices,
+                        "local_group_idx": local_g_idx,
+                        "ref_group": rep_doc.groups[local_g_idx],
+                        "upgraded_group": ug,
+                    }
+                )
+
+        if merged_wedges:
+            base_setup["wedges"] = merged_wedges
+        if merged_probes:
+            base_setup["probes"] = merged_probes
+        base_setup["groups"] = merged_groups
+
+        return base_setup, jobs, all_notes
+
+    @staticmethod
+    def _update_group_scan_dims(
+        group_dict: dict[str, Any],
+        axis_name: str,
+        qty: int,
+        u_min_m: float,
+    ) -> None:
+        for ds in group_dict.get("datasets", []):
+            for dim in ds.get("dimensions", []):
+                if dim.get("axis") == axis_name:
+                    dim["quantity"] = qty
+                    dim["offset"] = u_min_m
+
+    @staticmethod
+    def _apply_skew_to_wedges_and_groups(
+        wedges: list[dict[str, Any]],
+        groups: list[dict[str, Any]],
+        *,
+        orig_skew: float,
+        target_skew: float,
+    ) -> None:
+        flip_v = skew_flips_v_axis(orig_skew, target_skew)
+        # Only update primary PAUT/UT wedges whose skew matches orig_skew (preserve symmetric TOFD receiver skews)
+        for w in wedges:
+            pos = w.get("positioning")
+            if isinstance(pos, dict) and "skewAngle" in pos:
+                w_skew = float(pos["skewAngle"])
+                if abs(((w_skew - orig_skew + 180.0) % 360.0) - 180.0) <= 1.0:
+                    pos["skewAngle"] = float(target_skew)
+                    if flip_v and "vCoordinateOffset" in pos:
+                        pos["vCoordinateOffset"] = -float(pos["vCoordinateOffset"])
+
+        for grp in groups:
+            for ds in grp.get("datasets", []):
+                for dim in ds.get("dimensions", []):
+                    if dim.get("axis") == "Beam":
+                        for b in dim.get("beams", []):
+                            b["skewAngle"] = float(target_skew)
+                            if flip_v and "vCoordinateOffset" in b:
+                                b["vCoordinateOffset"] = -float(b["vCoordinateOffset"])
+            for proc in grp.get("processes", []):
+                pa = proc.get("ultrasonicPhasedArray")
+                if isinstance(pa, dict):
+                    for b in pa.get("beams", []):
+                        if "skewAngle" in b and abs(float(b["skewAngle"]) - orig_skew) <= 1.0:
+                            b["skewAngle"] = float(target_skew)
+
+    # ------------------------------------------------------------------
+    # Chunked HDF5 Dataset Streaming
+    # ------------------------------------------------------------------
 
     @classmethod
     def _merge_group_datasets(
@@ -256,6 +495,7 @@ class Hdf5ChunkedMerger:
         readers: list[NdeFileReader],
         ref_group: GroupInfo,
         src_groups: list[GroupInfo],
+        planned_segments: list[PlannedSegment],
         upgraded_group: dict[str, Any],
         plan: MergePlan,
         opts: MergeExportOptions,
@@ -263,15 +503,12 @@ class Hdf5ChunkedMerger:
         progress_span: float,
         progress_cb: ProgressCallback | None,
     ) -> None:
-        """Merge all datasets in a group using chunked hyperslab streaming."""
-        # Map data_class -> index so Amplitude & Status can be merged jointly
         ds_indices_by_class: dict[str, int] = {
             ds.data_class: i for i, ds in enumerate(ref_group.datasets)
         }
         handled: set[int] = set()
         n_ds = max(1, len(ref_group.datasets))
 
-        # First handle paired Amplitude + Status (or TfmValue + TfmStatus) jointly
         pairs = [
             ("AScanAmplitude", "AScanStatus"),
             ("TfmValue", "TfmStatus"),
@@ -286,11 +523,12 @@ class Hdf5ChunkedMerger:
                     readers=readers,
                     amp_infos=[g.datasets[i_amp] for g in src_groups],
                     st_infos=[g.datasets[i_st] for g in src_groups],
+                    planned_segments=planned_segments,
                     dst_amp_path=upgraded_group["datasets"][i_amp]["path"],
                     dst_st_path=upgraded_group["datasets"][i_st]["path"],
                     plan=plan,
                     opts=opts,
-                    label=f"{ref_group.name} ({amp_cls} + {st_cls})",
+                    label=f"{upgraded_group.get('name', ref_group.name)} ({amp_cls} + {st_cls})",
                     progress_base=progress_base + progress_span * (len(handled) / n_ds),
                     progress_span=progress_span * (2.0 / n_ds),
                     progress_cb=progress_cb,
@@ -298,7 +536,6 @@ class Hdf5ChunkedMerger:
                 handled.add(i_amp)
                 handled.add(i_st)
 
-        # Merge any remaining standalone datasets
         for i, ref_ds in enumerate(ref_group.datasets):
             if i in handled:
                 continue
@@ -306,10 +543,11 @@ class Hdf5ChunkedMerger:
                 dst_h5=dst_h5,
                 readers=readers,
                 ds_infos=[g.datasets[i] for g in src_groups],
+                planned_segments=planned_segments,
                 dst_path=upgraded_group["datasets"][i]["path"],
                 plan=plan,
                 opts=opts,
-                label=f"{ref_group.name} ({ref_ds.data_class})",
+                label=f"{upgraded_group.get('name', ref_group.name)} ({ref_ds.data_class})",
                 progress_base=progress_base + progress_span * (len(handled) / n_ds),
                 progress_span=progress_span * (1.0 / n_ds),
                 progress_cb=progress_cb,
@@ -324,6 +562,7 @@ class Hdf5ChunkedMerger:
         readers: list[NdeFileReader],
         amp_infos: list[DatasetInfo],
         st_infos: list[DatasetInfo],
+        planned_segments: list[PlannedSegment],
         dst_amp_path: str,
         dst_st_path: str,
         plan: MergePlan,
@@ -355,7 +594,6 @@ class Hdf5ChunkedMerger:
             dst_h5, dst_st_path, tuple(st_shape), src_st_h5[0].dtype, scan_axis_st, opts
         )
 
-        # Fill value for gaps (0% amplitude raw value + status=0 => hasData bit = 0)
         amp_zero = _zero_amplitude_raw(ref_amp, src_amp_h5[0].dtype)
         has_data_mask = ref_st.data_value.has_data_mask
 
@@ -373,17 +611,16 @@ class Hdf5ChunkedMerger:
 
             buf_amp = np.full(out_amp_shape, amp_zero, dtype=src_amp_h5[0].dtype)
             buf_st = np.zeros(out_st_shape, dtype=src_st_h5[0].dtype)
-            # Track which segment currently owns each step in this chunk (for cut-point logic)
             owner_seg = np.full(c_len, -1, dtype=np.int32)
 
-            for seg in plan.segments:
+            for local_b_idx, seg in enumerate(planned_segments):
                 ov_s = max(c_start, seg.merged_start_idx)
                 ov_e = min(c_stop, seg.merged_end_idx)
                 if ov_s >= ov_e:
                     continue
 
                 seg_amp = _read_segment_slab(
-                    src_amp_h5[seg.segment_index],
+                    src_amp_h5[local_b_idx],
                     scan_axis_amp,
                     ov_s - seg.merged_start_idx,
                     ov_e - seg.merged_start_idx,
@@ -391,7 +628,7 @@ class Hdf5ChunkedMerger:
                     seg.config.reverse_scan,
                 )
                 seg_st = _read_segment_slab(
-                    src_st_h5[seg.segment_index],
+                    src_st_h5[local_b_idx],
                     scan_axis_st,
                     ov_s - seg.merged_start_idx,
                     ov_e - seg.merged_start_idx,
@@ -401,13 +638,12 @@ class Hdf5ChunkedMerger:
 
                 if opts.apply_gain_compensation and abs(seg.config.gain_compensation_db) > 1e-4:
                     seg_amp = apply_gain_offset_raw(
-                        seg_amp, amp_infos[seg.segment_index].data_value, seg.config.gain_compensation_db
+                        seg_amp, amp_infos[local_b_idx].data_value, seg.config.gain_compensation_db
                     )
 
                 dst_lo = ov_s - c_start
                 dst_hi = ov_e - c_start
 
-                # Move scan axis to 0 temporarily for clean vectorized overlap resolution
                 amp_view = np.moveaxis(buf_amp, scan_axis_amp, 0)
                 st_view = np.moveaxis(buf_st, scan_axis_st, 0)
                 seg_amp_v = np.moveaxis(seg_amp, scan_axis_amp, 0)
@@ -419,13 +655,11 @@ class Hdf5ChunkedMerger:
                     prev_owner = int(owner_seg[pos])
 
                     if prev_owner < 0:
-                        # Unoccupied cell -> copy unconditionally
                         amp_view[pos] = seg_amp_v[local_i]
                         st_view[pos] = seg_st_v[local_i]
                         owner_seg[pos] = seg.segment_index
                         continue
 
-                    # Overlap resolution!
                     u_mm = plan.u_min_mm + global_idx * plan.scan_resolution_mm
                     if opts.overlap_mode == OverlapMode.CUT_POINT:
                         cut = plan.cut_point_between(prev_owner, seg.segment_index)
@@ -440,17 +674,13 @@ class Hdf5ChunkedMerger:
                     elif opts.overlap_mode == OverlapMode.VALID_DATA_PRIORITY:
                         prev_valid = (st_view[pos].astype(np.int64) & has_data_mask) != 0
                         new_valid = (seg_st_v[local_i].astype(np.int64) & has_data_mask) != 0
-                        # Fill where previous lacks data & new has valid data; else follow cut point
                         cut = plan.cut_point_between(prev_owner, seg.segment_index)
                         in_new_side = cut is not None and u_mm >= cut
                         if in_new_side:
-                            # New segment is primary on this side; keep prev only where new lacks data
                             take_mask = new_valid | (~prev_valid)
                         else:
-                            # Prev segment is primary; take new only where prev lacks data and new has data
                             take_mask = (~prev_valid) & new_valid
                         st_view[pos] = np.where(take_mask, seg_st_v[local_i], st_view[pos])
-                        # Broadcast status mask to trailing ultrasound dimensions
                         extra_dims = amp_view[pos].ndim - take_mask.ndim
                         amp_mask = take_mask[(...,) + (None,) * max(0, extra_dims)]
                         amp_view[pos] = np.where(amp_mask, seg_amp_v[local_i], amp_view[pos])
@@ -460,7 +690,6 @@ class Hdf5ChunkedMerger:
                     elif opts.overlap_mode == OverlapMode.MAX_PEAK:
                         prev_valid = (st_view[pos].astype(np.int64) & has_data_mask) != 0
                         new_valid = (seg_st_v[local_i].astype(np.int64) & has_data_mask) != 0
-                        # Peak along trailing waveform/image dimensions
                         reduce_axes = tuple(range(prev_valid.ndim, amp_view[pos].ndim))
                         if reduce_axes:
                             prev_peak = np.max(np.abs(amp_view[pos].astype(np.float32)), axis=reduce_axes)
@@ -488,6 +717,7 @@ class Hdf5ChunkedMerger:
         dst_h5: h5py.File,
         readers: list[NdeFileReader],
         ds_infos: list[DatasetInfo],
+        planned_segments: list[PlannedSegment],
         dst_path: str,
         plan: MergePlan,
         opts: MergeExportOptions,
@@ -501,7 +731,6 @@ class Hdf5ChunkedMerger:
         src_h5 = [r.get_hdf5_dataset(info.path) for r, info in zip(readers, ds_infos)]
 
         if scan_axis is None:
-            # Non-scan dataset: copy straight from primary file
             parent, name = dst_path.rsplit("/", 1)
             grp = dst_h5.require_group(parent)
             grp.create_dataset(name, data=src_h5[0][...])
@@ -525,13 +754,13 @@ class Hdf5ChunkedMerger:
             owner_seg = np.full(c_len, -1, dtype=np.int32)
             buf_view = np.moveaxis(buf, scan_axis, 0)
 
-            for seg in plan.segments:
+            for local_b_idx, seg in enumerate(planned_segments):
                 ov_s = max(c_start, seg.merged_start_idx)
                 ov_e = min(c_stop, seg.merged_end_idx)
                 if ov_s >= ov_e:
                     continue
                 slab = _read_segment_slab(
-                    src_h5[seg.segment_index],
+                    src_h5[local_b_idx],
                     scan_axis,
                     ov_s - seg.merged_start_idx,
                     ov_e - seg.merged_start_idx,
@@ -591,11 +820,9 @@ def _read_segment_slab(
     seg_quantity: int,
     reverse_scan: bool,
 ) -> np.ndarray:
-    """Read [local_start, local_stop) along scan_axis, reversing index order if reverse_scan=True."""
     if not reverse_scan:
         src_start, src_stop = local_start, local_stop
     else:
-        # Reversed segment maps logical index i -> physical HDF5 index (seg_quantity - 1 - i)
         src_start = seg_quantity - local_stop
         src_stop = seg_quantity - local_start
 
@@ -620,7 +847,6 @@ def _write_slab(
 
 
 def _zero_amplitude_raw(ds_info: DatasetInfo, dtype: np.dtype) -> Any:
-    """Compute raw integer/float value representing 0.0% physical amplitude."""
     dv = ds_info.data_value
     if dv.is_bitfield:
         return dtype.type(0)

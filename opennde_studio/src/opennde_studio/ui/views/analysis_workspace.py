@@ -1,4 +1,4 @@
-"""4-Pane Linked Analysis Workspace combining A-Scan, S-Scan, B-Scan, and C-Scan views."""
+"""4-Pane Linked Analysis Workspace combining A-Scan, S-Scan (Single or Dual-Sided 90°+270°), B-Scan, and C-Scan."""
 
 from __future__ import annotations
 
@@ -35,7 +35,8 @@ class AnalysisWorkspace(QWidget):
         self._reader: NdeFileReader | None = None
         self._doc: NdeDocument | None = None
         self._group: GroupInfo | None = None
-        self._reconstructor: SScanReconstructor | None = None
+        self._dual_groups: list[GroupInfo] = []  # Non-empty when Dual-Sided Combined mode is active
+        self._reconstructors: list[SScanReconstructor] = []
         self._cscan: CScanResult | None = None
 
         self._scan_idx = 0
@@ -76,10 +77,25 @@ class AnalysisWorkspace(QWidget):
 
         lay.addWidget(self.main_split)
 
-        # Wire linked cursor events
         self.cscan_view.cursor_selected.connect(self._on_cscan_cursor)
         self.bscan_view.scan_index_selected.connect(self._on_scan_selected)
         self.sscan_view.beam_clicked.connect(self._on_beam_selected)
+
+    @staticmethod
+    def find_dual_sided_paut_groups(doc: NdeDocument) -> list[GroupInfo]:
+        """Return PAUT groups with distinct skew angles if this file contains dual-sided scans."""
+        paut_groups: list[tuple[float, GroupInfo]] = []
+        for g in doc.groups:
+            ds = g.primary_ascan_dataset
+            if ds and ds.beam_dimension and ds.beam_dimension.beams:
+                skew = ds.beam_dimension.beams[0].skew_angle % 360.0
+                paut_groups.append((skew, g))
+        if len(paut_groups) < 2:
+            return []
+        distinct_skews = {round(sk, 1) for sk, _ in paut_groups}
+        if len(distinct_skews) < 2:
+            return []
+        return [g for _, g in paut_groups]
 
     def set_layout_preset(self, preset: str) -> None:
         if preset == "A-B-C-S":
@@ -134,16 +150,84 @@ class AnalysisWorkspace(QWidget):
         self._refresh_cscan()
         self._refresh_slice_views()
 
-    def load_reader(self, reader: NdeFileReader, group_index: int = 0) -> tuple[float, float, float]:
-        """Bind an open NdeFileReader to the 4 views. Returns initial Gate A (start_us, len_us, thr)."""
+    def load_reader(
+        self,
+        reader: NdeFileReader,
+        group_index: int = 0,
+        *,
+        dual_sided_combined: bool = False,
+    ) -> tuple[float, float, float]:
         self._reader = reader
         self._doc = reader.document
+        if dual_sided_combined:
+            return self.select_dual_sided_combined()
         return self.select_group(group_index)
+
+    def select_dual_sided_combined(self) -> tuple[float, float, float]:
+        """Display opposite-skew PAUT groups (e.g. 90° + 270°) simultaneously on one S-Scan weld view."""
+        if self._reader is None or self._doc is None:
+            return (8.0, 20.0, 20.0)
+        dual = self.find_dual_sided_paut_groups(self._doc)
+        if len(dual) < 2:
+            return self.select_group(0)
+
+        self._dual_groups = dual
+        self._group = dual[0]
+        ds0 = self._group.primary_ascan_dataset
+        if ds0 is None:
+            return (8.0, 20.0, 20.0)
+
+        self._init_gate_from_group(self._group)
+        thickness_mm = (
+            self._doc.primary_specimen.thickness * 1000.0 if self._doc.primary_specimen else 25.0
+        )
+
+        # First compute individual natural bounds, then rebuild all reconstructors on a shared grid!
+        probes_recons = [
+            SScanReconstructor(g.primary_ascan_dataset, nx=16, ny=16, thickness_mm=thickness_mm)
+            for g in dual
+            if g.primary_ascan_dataset is not None
+        ]
+        shared_bounds = (
+            min(r.v_min_mm for r in probes_recons),
+            max(r.v_max_mm for r in probes_recons),
+            min(r.w_min_mm for r in probes_recons),
+            max(r.w_max_mm for r in probes_recons),
+        )
+        self._reconstructors = [
+            SScanReconstructor(
+                g.primary_ascan_dataset,
+                nx=360,
+                ny=240,
+                thickness_mm=thickness_mm,
+                bounds_mm=shared_bounds,
+            )
+            for g in dual
+            if g.primary_ascan_dataset is not None
+        ]
+        overlay = compute_weld_overlay(self._doc.primary_specimen, max_depth_mm=shared_bounds[3])
+        skews_str = " + ".join(
+            f"{g.primary_ascan_dataset.beam_dimension.beams[0].skew_angle:.0f}°"
+            for g in dual
+            if g.primary_ascan_dataset and g.primary_ascan_dataset.beam_dimension
+        )
+        self.sscan_view.configure_multi_geometry(
+            self._reconstructors,
+            overlay,
+            title_text=f"S-SCAN  (Dual-Sided Combined: {skews_str})",
+        )
+
+        self._refresh_cscan()
+        self._pick_initial_cursor()
+        self._refresh_bscan()
+        self._refresh_slice_views()
+        return (self._gate_a_start_s * 1e6, self._gate_a_len_s * 1e6, self._gate_a_thresh)
 
     def select_group(self, group_index: int) -> tuple[float, float, float]:
         if self._reader is None or self._doc is None or not self._doc.groups:
             return (8.0, 20.0, 20.0)
 
+        self._dual_groups = []
         idx = int(np.clip(group_index, 0, len(self._doc.groups) - 1))
         self._group = self._doc.groups[idx]
         ds = self._group.primary_ascan_dataset
@@ -151,10 +235,31 @@ class AnalysisWorkspace(QWidget):
             self.status_message.emit(f"Group {self._group.name} không có dataset AScanAmplitude.")
             return (8.0, 20.0, 20.0)
 
-        # Initialize Gate A from group metadata or full ultrasound window
-        us_dim = ds.ultrasound_dimension
-        if self._group.gates:
-            g0 = self._group.gates[0]
+        self._init_gate_from_group(self._group)
+        thickness_mm = (
+            self._doc.primary_specimen.thickness * 1000.0 if self._doc.primary_specimen else 25.0
+        )
+        recon = SScanReconstructor(ds, nx=320, ny=240, thickness_mm=thickness_mm)
+        self._reconstructors = [recon]
+        overlay = compute_weld_overlay(self._doc.primary_specimen, max_depth_mm=recon.w_max_mm)
+        self.sscan_view.configure_geometry(
+            recon,
+            overlay,
+            group_name=self._group.name,
+            modality_label=self._group.modality_label,
+        )
+
+        self._refresh_cscan()
+        self._pick_initial_cursor()
+        self._refresh_bscan()
+        self._refresh_slice_views()
+        return (self._gate_a_start_s * 1e6, self._gate_a_len_s * 1e6, self._gate_a_thresh)
+
+    def _init_gate_from_group(self, group: GroupInfo) -> None:
+        ds = group.primary_ascan_dataset
+        us_dim = ds.ultrasound_dimension if ds else None
+        if group.gates:
+            g0 = group.gates[0]
             self._gate_a_start_s = g0.start
             self._gate_a_len_s = g0.length
             self._gate_a_thresh = g0.threshold
@@ -163,41 +268,20 @@ class AnalysisWorkspace(QWidget):
             self._gate_a_len_s = us_dim.quantity * us_dim.resolution
             self._gate_a_thresh = 20.0
 
-        # Build fast S-Scan LUT & Weld Overlay
-        thickness_mm = (
-            self._doc.primary_specimen.thickness * 1000.0 if self._doc.primary_specimen else 25.0
-        )
-        self._reconstructor = SScanReconstructor(ds, nx=320, ny=240, thickness_mm=thickness_mm)
-        overlay = compute_weld_overlay(
-            self._doc.primary_specimen, max_depth_mm=self._reconstructor.w_max_mm
-        )
-        self.sscan_view.configure_geometry(
-            self._reconstructor,
-            overlay,
-            group_name=self._group.name,
-            modality_label=self._group.modality_label,
-        )
-
-        # Compute C-Scan & B-Scan
-        self._refresh_cscan()
-
-        # Position initial cursor cleanly on the strongest indication (or center of weld)
+    def _pick_initial_cursor(self) -> None:
+        ds = self._group.primary_ascan_dataset if self._group else None
         if self._cscan is not None and np.any(np.isfinite(self._cscan.peak_amp_pct)):
             flat_best = int(np.nanargmax(self._cscan.peak_amp_pct))
             best_s, best_sec = np.unravel_index(flat_best, self._cscan.peak_amp_pct.shape)
             self._scan_idx = int(best_s)
-            if ds.beam_dimension:
+            if ds and ds.beam_dimension:
                 self._beam_idx = int(best_sec)
             else:
                 self._beam_idx = 0
                 self._v_idx = int(best_sec)
-        else:
+        elif ds:
             self._scan_idx = (ds.scan_dimension.quantity // 2) if ds.scan_dimension else 0
             self._beam_idx = (len(ds.beam_dimension.beams) // 2) if ds.beam_dimension else 0
-
-        self._refresh_bscan()
-        self._refresh_slice_views()
-        return (self._gate_a_start_s * 1e6, self._gate_a_len_s * 1e6, self._gate_a_thresh)
 
     def _active_gate_a(self) -> GateInfo:
         is_bipolar = (
@@ -219,16 +303,51 @@ class AnalysisWorkspace(QWidget):
         if self._reader is None or self._group is None:
             return
         gate_a = self._active_gate_a()
-        self._cscan = compute_cscan_chunked(
-            self._reader,
-            self._group,
-            gate=gate_a,
-            gate_start_s=self._gate_a_start_s,
-            gate_length_s=self._gate_a_len_s,
-            v_index=self._v_idx,
-        )
+        if len(self._dual_groups) >= 2:
+            # Composite dual-sided C-Scan (max peak across both opposite-skew sides so ALL flaws show!)
+            results = [
+                compute_cscan_chunked(
+                    self._reader,
+                    g,
+                    gate=gate_a,
+                    gate_start_s=self._gate_a_start_s,
+                    gate_length_s=self._gate_a_len_s,
+                    v_index=self._v_idx,
+                )
+                for g in self._dual_groups
+            ]
+            base = results[0]
+            comp_amp = base.peak_amp_pct.copy()
+            comp_tof = base.peak_tof_us.copy()
+            comp_mask = base.has_data_mask.copy()
+            for r_other in results[1:]:
+                if r_other.peak_amp_pct.shape == comp_amp.shape:
+                    take = np.nan_to_num(r_other.peak_amp_pct, nan=-1.0) > np.nan_to_num(comp_amp, nan=-1.0)
+                    comp_amp = np.where(take, r_other.peak_amp_pct, comp_amp)
+                    comp_tof = np.where(take, r_other.peak_tof_us, comp_tof)
+                    comp_mask |= r_other.has_data_mask
+            self._cscan = CScanResult(
+                peak_amp_pct=comp_amp,
+                peak_tof_us=comp_tof,
+                has_data_mask=comp_mask,
+                scan_coords_mm=base.scan_coords_mm,
+                secondary_coords=base.secondary_coords,
+                secondary_label=base.secondary_label,
+            )
+            title_grp = "Dual-Sided Combined (90° + 270°)"
+        else:
+            self._cscan = compute_cscan_chunked(
+                self._reader,
+                self._group,
+                gate=gate_a,
+                gate_start_s=self._gate_a_start_s,
+                gate_length_s=self._gate_a_len_s,
+                v_index=self._v_idx,
+            )
+            title_grp = self._group.name
+
         gate_desc = f"Gate A [{self._gate_a_start_s * 1e6:.1f}–{(self._gate_a_start_s + self._gate_a_len_s) * 1e6:.1f} µs]"
-        self.cscan_view.set_cscan(self._cscan, group_name=self._group.name, gate_desc=gate_desc)
+        self.cscan_view.set_cscan(self._cscan, group_name=title_grp, gate_desc=gate_desc)
 
     def _refresh_bscan(self) -> None:
         if self._reader is None or self._group is None or self._group.primary_ascan_dataset is None:
@@ -241,16 +360,26 @@ class AnalysisWorkspace(QWidget):
             v_index=self._v_idx,
             merged=self._merged_bscan,
         )
+        if len(self._dual_groups) >= 2 and self._merged_bscan:
+            for other_g in self._dual_groups[1:]:
+                if other_g.primary_ascan_dataset is not None:
+                    b2, _, _ = compute_bscan_scaled(
+                        self._reader, other_g, beam_index=self._beam_idx, v_index=self._v_idx, merged=True
+                    )
+                    if b2.shape == bscan.shape:
+                        bscan = np.maximum(bscan, b2)
+
         ang = (
             ds.beam_dimension.beams[self._beam_idx].refracted_angle
             if ds.beam_dimension and ds.beam_dimension.beams
             else 0.0
         )
+        grp_lbl = "Dual-Sided Combined" if len(self._dual_groups) >= 2 else self._group.name
         self.bscan_view.set_bscan_data(
             bscan,
             s_mm,
             d_mm,
-            group_name=self._group.name,
+            group_name=grp_lbl,
             merged=self._merged_bscan,
             angle_deg=ang,
             is_bipolar=ds.data_value.unit_min < 0.0,
@@ -269,16 +398,24 @@ class AnalysisWorkspace(QWidget):
         self._scan_idx = int(np.clip(self._scan_idx, 0, max(0, scan_dim.quantity - 1)))
         scan_mm = (scan_dim.offset + self._scan_idx * scan_dim.resolution) * 1000.0
 
+        # S-Scan update (single or Dual-Sided Combined!)
+        if len(self._dual_groups) >= 2 and len(self._reconstructors) == len(self._dual_groups):
+            imgs = []
+            b_indices = []
+            for grp_i, recon in zip(self._dual_groups, self._reconstructors):
+                g_ds = grp_i.primary_ascan_dataset
+                if g_ds is None:
+                    continue
+                r_slice = self._reader.read_scan_slice(g_ds, self._scan_idx, self._v_idx)
+                imgs.append(recon.reconstruct(r_slice))
+                n_b = len(g_ds.beam_dimension.beams) if g_ds.beam_dimension else 1
+                b_indices.append(int(np.clip(self._beam_idx, 0, max(0, n_b - 1))))
+            self.sscan_view.update_multi_sscan(imgs, b_indices)
+        elif self._reconstructors:
+            raw_slice = self._reader.read_scan_slice(ds, self._scan_idx, self._v_idx)
+            self.sscan_view.update_sscan(self._reconstructors[0].reconstruct(raw_slice), self._beam_idx)
+
         raw_slice = self._reader.read_scan_slice(ds, self._scan_idx, self._v_idx)
-
-        # S-Scan update (if PAUT beams exist)
-        if self._reconstructor is not None and self._reconstructor.enabled and raw_slice.ndim == 2:
-            sscan_img = self._reconstructor.reconstruct(raw_slice)
-            self.sscan_view.update_sscan(sscan_img, self._beam_idx)
-        elif self._reconstructor is not None:
-            self.sscan_view.update_sscan(self._reconstructor.reconstruct(raw_slice), 0)
-
-        # Extract 1D A-Scan for active beam
         beam = None
         if ds.beam_dimension and ds.beam_dimension.beams and raw_slice.ndim >= 2:
             self._beam_idx = int(np.clip(self._beam_idx, 0, len(ds.beam_dimension.beams) - 1))
@@ -290,7 +427,6 @@ class AnalysisWorkspace(QWidget):
         ascan_scaled = scale_values(raw_1d, ds.data_value)
         time_us = (us_dim.offset + np.arange(us_dim.quantity, dtype=np.float64) * us_dim.resolution) * 1e6
 
-        # Read status bitfield at active (scan, beam)
         status_val: int | None = None
         status_dv = None
         st_ds = self._group.ascan_status_dataset
@@ -323,7 +459,6 @@ class AnalysisWorkspace(QWidget):
             status_dv=status_dv,
         )
 
-        # Gate B overlay if present in group
         gate_b_tuple = None
         if len(self._group.gates) >= 2:
             gb = self._group.gates[1]
@@ -347,7 +482,6 @@ class AnalysisWorkspace(QWidget):
             has_data=ro.has_data,
         )
 
-        # Sync crosshairs on C-Scan and B-Scan
         sec_val = (
             float(self._cscan.secondary_coords[min(self._beam_idx, len(self._cscan.secondary_coords) - 1)])
             if self._cscan is not None and self._cscan.secondary_coords.size
@@ -358,14 +492,11 @@ class AnalysisWorkspace(QWidget):
 
         proc = self._group.primary_acquisition_process
         self.readout_updated.emit(ro, proc.gain_db if proc else None)
+        mode_tag = "Dual-Sided Combined" if len(self._dual_groups) >= 2 else self._group.name
         self.status_message.emit(
             f"Frame {self._scan_idx + 1}/{scan_dim.quantity}  |  Scan: {scan_mm:.1f} mm  |  "
-            f"Gate A: {ro.amp_pct:.1f}% @ DA1={ro.da1_mm:.2f} mm  |  Active: {self._group.name}"
+            f"Gate A: {ro.amp_pct:.1f}% @ DA1={ro.da1_mm:.2f} mm  |  Active: {mode_tag}"
         )
-
-    # ------------------------------------------------------------------
-    # Interactive Cursor Slots
-    # ------------------------------------------------------------------
 
     def _on_cscan_cursor(self, scan_idx: int, sec_idx: int) -> None:
         beam_changed = sec_idx != self._beam_idx
