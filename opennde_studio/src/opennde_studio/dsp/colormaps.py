@@ -73,6 +73,11 @@ PALETTE_REGISTRY: dict[str, list[tuple[float, tuple[int, int, int]]]] = {
 }
 
 
+def is_light_palette(palette_name: str) -> bool:
+    """Return True when the palette uses a white background (OmniScan Classic)."""
+    return palette_name == "OmniScan Classic (White BG)"
+
+
 def get_lut(palette_name: str = "OmniScan Classic (White BG)") -> np.ndarray:
     """Return a (256, 4) uint8 RGBA LUT for PyQtGraph ImageItem.setLookupTable."""
     stops = PALETTE_REGISTRY.get(palette_name, OMNISCAN_WHITE_STOPS)

@@ -1,4 +1,4 @@
-"""4-Pane Linked Analysis Workspace combining A-Scan, S-Scan (Single or Dual-Sided 90°+270°), B-Scan, and C-Scan."""
+"""4-Pane Linked Analysis Workspace in OmniPC layout (TL: C-Scan, BL: B-Scan, TR: S-Scan, BR: Vertical A-Scan)."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from opennde_studio.dsp import (
     compute_gate_readout,
     compute_weld_overlay,
     scale_values,
+    skew_sign_for_angle,
 )
 from opennde_studio.io.hdf5_reader import NdeFileReader
 from opennde_studio.models import GateInfo, GroupInfo, NdeDocument
@@ -25,7 +26,7 @@ from opennde_studio.ui.views.sscan_view import SScanView
 
 
 class AnalysisWorkspace(QWidget):
-    """Synchronized Evident OmniPC-style A-B-C-S ultrasonic inspection workspace."""
+    """Synchronized OmniPC-style A-B-C-S inspection workspace with 4-way linked viewport zoom."""
 
     readout_updated = Signal(object, object)  # (OmniPcReadout, gain_db: float | None)
     status_message = Signal(str)
@@ -35,7 +36,7 @@ class AnalysisWorkspace(QWidget):
         self._reader: NdeFileReader | None = None
         self._doc: NdeDocument | None = None
         self._group: GroupInfo | None = None
-        self._dual_groups: list[GroupInfo] = []  # Non-empty when Dual-Sided Combined mode is active
+        self._dual_groups: list[GroupInfo] = []
         self._reconstructors: list[SScanReconstructor] = []
         self._cscan: CScanResult | None = None
         self._cscan_source_group_idx: np.ndarray | None = None
@@ -51,38 +52,298 @@ class AnalysisWorkspace(QWidget):
         self._native_gate_a: GateInfo | None = None
         self._gate_a_custom = False
 
+        self._syncing_splitters = False
+        self._syncing_zoom = False
+        self._last_sscan_target_range: tuple[tuple[float, float], tuple[float, float]] | None = None
+
         self._build_ui()
+        self._wire_linked_zoom()
 
     def _build_ui(self) -> None:
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
         lay.setSpacing(0)
 
-        self.ascan_view = AScanView()
+        self.cscan_view = CScanView()
         self.sscan_view = SScanView()
         self.bscan_view = BScanView()
-        self.cscan_view = CScanView()
+        self.ascan_view = AScanView()
 
+        # OmniPC 4-Pane Layout:
+        #   Top-Left: C-Scan    | Top-Right: S-Scan
+        #   Bot-Left: B-Scan    | Bot-Right: A-Scan (Vertical: Y=Depth/Time, X=Amplitude %)
         self.top_split = QSplitter(Qt.Orientation.Horizontal)
-        self.top_split.addWidget(self.ascan_view)
+        self.top_split.addWidget(self.cscan_view)
         self.top_split.addWidget(self.sscan_view)
-        self.top_split.setSizes([520, 520])
+        self.top_split.setSizes([620, 440])
 
         self.bot_split = QSplitter(Qt.Orientation.Horizontal)
         self.bot_split.addWidget(self.bscan_view)
-        self.bot_split.addWidget(self.cscan_view)
-        self.bot_split.setSizes([520, 520])
+        self.bot_split.addWidget(self.ascan_view)
+        self.bot_split.setSizes([620, 440])
+
+        # Keep C-Scan & B-Scan left columns pixel-aligned whenever user drags either horizontal divider
+        self.top_split.splitterMoved.connect(self._on_top_splitter_moved)
+        self.bot_split.splitterMoved.connect(self._on_bot_splitter_moved)
 
         self.main_split = QSplitter(Qt.Orientation.Vertical)
         self.main_split.addWidget(self.top_split)
         self.main_split.addWidget(self.bot_split)
-        self.main_split.setSizes([380, 340])
+        self.main_split.setSizes([380, 360])
 
         lay.addWidget(self.main_split)
 
         self.cscan_view.cursor_selected.connect(self._on_cscan_cursor)
         self.bscan_view.scan_index_selected.connect(self._on_scan_selected)
         self.sscan_view.beam_clicked.connect(self._on_beam_selected)
+
+    def _on_top_splitter_moved(self, _pos: int, _index: int) -> None:
+        if self._syncing_splitters or not self.bot_split.isVisible():
+            return
+        if self.cscan_view.isVisible() and self.sscan_view.isVisible() and self.bscan_view.isVisible() and self.ascan_view.isVisible():
+            self._syncing_splitters = True
+            self.bot_split.setSizes(self.top_split.sizes())
+            self._syncing_splitters = False
+
+    def _on_bot_splitter_moved(self, _pos: int, _index: int) -> None:
+        if self._syncing_splitters or not self.top_split.isVisible():
+            return
+        if self.cscan_view.isVisible() and self.sscan_view.isVisible() and self.bscan_view.isVisible() and self.ascan_view.isVisible():
+            self._syncing_splitters = True
+            self.top_split.setSizes(self.bot_split.sizes())
+            self._syncing_splitters = False
+
+    # ------------------------------------------------------------------
+    # 4-Way Linked Viewport Zooming (A-Scan <-> B-Scan <-> C-Scan <-> S-Scan)
+    # ------------------------------------------------------------------
+
+    def _wire_linked_zoom(self) -> None:
+        c_vb = self.cscan_view.plot.plotItem.vb
+        b_vb = self.bscan_view.plot.plotItem.vb
+        s_vb = self.sscan_view.plot.plotItem.vb
+        a_vb = self.ascan_view.plot.plotItem.vb
+
+        c_vb.sigXRangeChanged.connect(self._on_cscan_x_zoomed)
+        c_vb.sigYRangeChanged.connect(self._on_cscan_y_zoomed)
+        b_vb.sigXRangeChanged.connect(self._on_bscan_x_zoomed)
+        b_vb.sigYRangeChanged.connect(self._on_bscan_y_zoomed)
+        s_vb.sigRangeChanged.connect(self._on_sscan_zoomed)
+        a_vb.sigYRangeChanged.connect(self._on_ascan_y_zoomed)
+
+    def _snapshot_sscan_target_range(self) -> tuple[tuple[float, float], tuple[float, float]]:
+        vb = self.sscan_view.plot.plotItem.vb
+        tr = vb.state.get("targetRange")
+        if tr and len(tr) >= 2 and len(tr[0]) >= 2 and len(tr[1]) >= 2:
+            return ((float(tr[0][0]), float(tr[0][1])), (float(tr[1][0]), float(tr[1][1])))
+        vr = self.sscan_view.plot.viewRange()
+        return ((float(vr[0][0]), float(vr[0][1])), (float(vr[1][0]), float(vr[1][1])))
+
+    @staticmethod
+    def _sscan_target_matches(
+        a: tuple[tuple[float, float], tuple[float, float]],
+        b: tuple[tuple[float, float], tuple[float, float]] | None,
+    ) -> bool:
+        if b is None:
+            return False
+        return (
+            abs(a[0][0] - b[0][0]) <= 1e-6
+            and abs(a[0][1] - b[0][1]) <= 1e-6
+            and abs(a[1][0] - b[1][0]) <= 1e-6
+            and abs(a[1][1] - b[1][1]) <= 1e-6
+        )
+
+    def reset_all_zoom(self) -> None:
+        """Reset all 4 linked viewports (C-Scan, B-Scan, S-Scan, A-Scan) to their full data bounds."""
+        self._syncing_zoom = True
+        try:
+            self.cscan_view.reset_zoom()
+            self.bscan_view.reset_zoom()
+            self.sscan_view.reset_zoom()
+            self.ascan_view.reset_zoom()
+            self._last_sscan_target_range = self._snapshot_sscan_target_range()
+        finally:
+            self._syncing_zoom = False
+
+    def _on_cscan_x_zoomed(self, _vb, x_range: tuple[float, float]) -> None:
+        if self._syncing_zoom:
+            return
+        x0, x1 = float(min(x_range)), float(max(x_range))
+        if x1 - x0 <= 1e-6:
+            return
+        self._syncing_zoom = True
+        try:
+            self.bscan_view.plot.setXRange(x0, x1, padding=0.0)
+        finally:
+            self._syncing_zoom = False
+
+    def _on_cscan_y_zoomed(self, _vb, y_range: tuple[float, float]) -> None:
+        if self._syncing_zoom or not self._reconstructors:
+            return
+        if self._cscan is None or self._cscan.secondary_label != "Beam Angle (°)":
+            return
+        ang_lo, ang_hi = float(min(y_range)), float(max(y_range))
+        bounds = self._sscan_bounds_for_angle_band(ang_lo, ang_hi)
+        if bounds is None:
+            return
+        v_lo, v_hi, w_lo, w_hi = bounds
+        sync_w0 = max(0.0, w_lo)
+        sync_w1 = max(sync_w0 + 0.5, w_hi)
+        self._syncing_zoom = True
+        try:
+            self.sscan_view.plot.setXRange(v_lo, v_hi, padding=0.02)
+            self.sscan_view.plot.setYRange(sync_w0, sync_w1, padding=0.02)
+            self._last_sscan_target_range = self._snapshot_sscan_target_range()
+            self.bscan_view.plot.setYRange(sync_w0, sync_w1, padding=0.02)
+            self.ascan_view.plot.setYRange(sync_w0, sync_w1, padding=0.02)
+        finally:
+            self._syncing_zoom = False
+
+    def _on_bscan_x_zoomed(self, _vb, x_range: tuple[float, float]) -> None:
+        if self._syncing_zoom:
+            return
+        x0, x1 = float(min(x_range)), float(max(x_range))
+        if x1 - x0 <= 1e-6:
+            return
+        self._syncing_zoom = True
+        try:
+            self.cscan_view.plot.setXRange(x0, x1, padding=0.0)
+        finally:
+            self._syncing_zoom = False
+
+    def _on_bscan_y_zoomed(self, _vb, y_range: tuple[float, float]) -> None:
+        if self._syncing_zoom:
+            return
+        y0, y1 = float(min(y_range)), float(max(y_range))
+        if y1 - y0 <= 1e-6:
+            return
+        self._syncing_zoom = True
+        try:
+            self.ascan_view.plot.setYRange(y0, y1, padding=0.0)
+            self.sscan_view.plot.setYRange(y0, y1, padding=0.0)
+            self._last_sscan_target_range = self._snapshot_sscan_target_range()
+            self._sync_cscan_y_from_sscan_view()
+        finally:
+            self._syncing_zoom = False
+
+    def showEvent(self, event) -> None:
+        self._syncing_zoom = True
+        try:
+            super().showEvent(event)
+        finally:
+            self._syncing_zoom = False
+
+    def resizeEvent(self, event) -> None:
+        self._syncing_zoom = True
+        try:
+            super().resizeEvent(event)
+        finally:
+            self._syncing_zoom = False
+
+    def _on_sscan_zoomed(self, _vb, ranges: list[list[float]]) -> None:
+        if self._syncing_zoom or not self.isVisible() or len(ranges) < 2:
+            return
+        cur_target = self._snapshot_sscan_target_range()
+        if self._sscan_target_matches(cur_target, self._last_sscan_target_range):
+            return
+        self._last_sscan_target_range = cur_target
+        y0, y1 = float(min(cur_target[1])), float(max(cur_target[1]))
+        if y1 - y0 <= 1e-6:
+            return
+        # Clamp synced B-Scan & A-Scan depth to physical >= 0 mm (avoid negative air padding from 1:1 aspect lock)
+        sync_y0 = max(0.0, y0)
+        sync_y1 = max(sync_y0 + 0.5, y1)
+        self._syncing_zoom = True
+        try:
+            self.bscan_view.plot.setYRange(sync_y0, sync_y1, padding=0.0)
+            self.ascan_view.plot.setYRange(sync_y0, sync_y1, padding=0.0)
+            self._sync_cscan_y_from_sscan_view()
+        finally:
+            self._syncing_zoom = False
+
+    def _on_ascan_y_zoomed(self, _vb, y_range: tuple[float, float]) -> None:
+        if self._syncing_zoom:
+            return
+        y0, y1 = float(min(y_range)), float(max(y_range))
+        if y1 - y0 <= 1e-6:
+            return
+        self._syncing_zoom = True
+        try:
+            self.bscan_view.plot.setYRange(y0, y1, padding=0.0)
+            self.sscan_view.plot.setYRange(y0, y1, padding=0.0)
+            self._last_sscan_target_range = self._snapshot_sscan_target_range()
+            self._sync_cscan_y_from_sscan_view()
+        finally:
+            self._syncing_zoom = False
+
+    def _sscan_bounds_for_angle_band(
+        self, ang_lo: float, ang_hi: float
+    ) -> tuple[float, float, float, float] | None:
+        """Compute physical (v_min, v_max, w_min, w_max) in mm covered by beams inside [ang_lo, ang_hi]."""
+        v_pts: list[float] = []
+        w_pts: list[float] = []
+        for recon in self._reconstructors:
+            if not recon.enabled or not recon.beams:
+                continue
+            selected = [b for b in recon.beams if ang_lo - 0.5 <= b.refracted_angle <= ang_hi + 0.5]
+            if not selected:
+                continue
+            for b in selected:
+                sign = skew_sign_for_angle(b.skew_angle)
+                v0 = b.v_offset * 1000.0
+                ang_r = np.deg2rad(b.refracted_angle)
+                t_min = recon.us_offset_s + b.ultrasound_offset
+                t_max = t_min + (recon.n_samples - 1) * recon.us_res_s
+                r_min = max(0.0, 0.5 * b.velocity * t_min * 1000.0)
+                r_max = max(r_min + 1.0, 0.5 * b.velocity * t_max * 1000.0)
+                v_pts.extend([v0 + sign * r_min * float(np.sin(ang_r)), v0 + sign * r_max * float(np.sin(ang_r))])
+                w_pts.extend([r_min * float(np.cos(ang_r)), r_max * float(np.cos(ang_r))])
+        if len(v_pts) < 2 or len(w_pts) < 2:
+            return None
+        v_lo, v_hi = min(v_pts), max(v_pts)
+        w_lo, w_hi = min(w_pts), max(w_pts)
+        if v_hi - v_lo < 1.0:
+            v_lo -= 2.0
+            v_hi += 2.0
+        if w_hi - w_lo < 1.0:
+            w_lo = max(0.0, w_lo - 1.0)
+            w_hi += 1.0
+        return (v_lo, v_hi, w_lo, w_hi)
+
+    def _sync_cscan_y_from_sscan_view(self) -> None:
+        """Sync C-Scan Beam Angle Y-range to beams intersecting the current visible S-Scan (V, W) box."""
+        if self._cscan is None or self._cscan.secondary_label != "Beam Angle (°)" or not self._reconstructors:
+            return
+        tr = self._snapshot_sscan_target_range()
+        vx0, vx1 = float(min(tr[0])), float(max(tr[0]))
+        wy0, wy1 = float(min(tr[1])), float(max(tr[1]))
+
+        visible_angles: list[float] = []
+        for recon in self._reconstructors:
+            if not recon.enabled or not recon.beams:
+                continue
+            for b in recon.beams:
+                sign = skew_sign_for_angle(b.skew_angle)
+                v0 = b.v_offset * 1000.0
+                ang_r = np.deg2rad(b.refracted_angle)
+                t_min = recon.us_offset_s + b.ultrasound_offset
+                t_max = t_min + (recon.n_samples - 1) * recon.us_res_s
+                r_min = max(0.0, 0.5 * b.velocity * t_min * 1000.0)
+                r_max = max(r_min + 1.0, 0.5 * b.velocity * t_max * 1000.0)
+                # Sample 12 points along the beam segment and check if any falls in the visible S-Scan box
+                rs = np.linspace(r_min, r_max, 12)
+                vs = v0 + sign * rs * float(np.sin(ang_r))
+                ws = rs * float(np.cos(ang_r))
+                if np.any((vs >= vx0) & (vs <= vx1) & (ws >= wy0) & (ws <= wy1)):
+                    visible_angles.append(b.refracted_angle)
+
+        if len(visible_angles) >= 2:
+            a_lo, a_hi = min(visible_angles), max(visible_angles)
+            if a_hi - a_lo >= 0.5:
+                self.cscan_view.plot.setYRange(a_lo, a_hi, padding=0.02)
+
+    # ------------------------------------------------------------------
+    # Group & Layout Management
+    # ------------------------------------------------------------------
 
     @staticmethod
     def find_dual_sided_paut_groups(doc: NdeDocument) -> list[GroupInfo]:
@@ -102,43 +363,49 @@ class AnalysisWorkspace(QWidget):
 
     def set_layout_preset(self, preset: str) -> None:
         if preset == "A-B-C-S":
-            self.ascan_view.setVisible(True)
-            self.sscan_view.setVisible(True)
-            self.bscan_view.setVisible(True)
-            self.cscan_view.setVisible(True)
             self.top_split.setVisible(True)
             self.bot_split.setVisible(True)
+            self.cscan_view.setVisible(True)
+            self.sscan_view.setVisible(True)
+            self.bscan_view.setVisible(True)
+            self.ascan_view.setVisible(True)
         elif preset == "A-C-S":
-            self.ascan_view.setVisible(True)
-            self.sscan_view.setVisible(True)
-            self.bscan_view.setVisible(False)
-            self.cscan_view.setVisible(True)
             self.top_split.setVisible(True)
             self.bot_split.setVisible(True)
-        elif preset == "B-S-A":
+            self.cscan_view.setVisible(True)
+            self.sscan_view.setVisible(True)
+            self.bscan_view.setVisible(False)
             self.ascan_view.setVisible(True)
+        elif preset == "B-S-A":
+            self.top_split.setVisible(True)
+            self.bot_split.setVisible(True)
+            self.cscan_view.setVisible(False)
             self.sscan_view.setVisible(True)
             self.bscan_view.setVisible(True)
-            self.cscan_view.setVisible(False)
-            self.top_split.setVisible(True)
-            self.bot_split.setVisible(True)
+            self.ascan_view.setVisible(True)
         elif preset == "C-Scan":
-            self.top_split.setVisible(False)
-            self.bot_split.setVisible(True)
-            self.bscan_view.setVisible(False)
+            self.top_split.setVisible(True)
+            self.bot_split.setVisible(False)
             self.cscan_view.setVisible(True)
+            self.sscan_view.setVisible(False)
+            self.bscan_view.setVisible(False)
+            self.ascan_view.setVisible(False)
 
     def set_palette(self, palette_name: str) -> None:
         self._palette_name = palette_name
         self.cscan_view.set_palette(palette_name)
         self.sscan_view.set_palette(palette_name)
-        if self._group and self._group.primary_ascan_dataset:
-            is_bip = self._group.primary_ascan_dataset.data_value.unit_min < 0.0
-            self.bscan_view.set_palette(palette_name, is_bipolar=is_bip)
+        self.ascan_view.set_palette(palette_name)
+        is_bip = (
+            self._group is not None
+            and self._group.primary_ascan_dataset is not None
+            and self._group.primary_ascan_dataset.data_value.unit_min < 0.0
+        )
+        self.bscan_view.set_palette(palette_name, is_bipolar=is_bip)
 
     def set_merged_bscan(self, merged: bool) -> None:
         self._merged_bscan = merged
-        self._refresh_bscan()
+        self._refresh_bscan(reset_range=False)
 
     def set_weld_overlay_visible(self, visible: bool) -> None:
         self.sscan_view.set_weld_overlay_visible(visible)
@@ -151,8 +418,8 @@ class AnalysisWorkspace(QWidget):
         self._gate_a_start_s = start_us * 1e-6
         self._gate_a_len_s = length_us * 1e-6
         self._gate_a_thresh = threshold_pct
-        self._refresh_cscan()
-        self._refresh_slice_views()
+        self._refresh_cscan(reset_range=False)
+        self._refresh_slice_views(reset_range=False)
 
     def load_reader(
         self,
@@ -181,50 +448,54 @@ class AnalysisWorkspace(QWidget):
         if ds0 is None:
             return (8.0, 20.0, 20.0)
 
-        self._init_gate_from_group(self._group)
-        thickness_mm = (
-            self._doc.primary_specimen.thickness * 1000.0 if self._doc.primary_specimen else 25.0
-        )
-
-        # First compute individual natural bounds, then rebuild all reconstructors on a shared grid!
-        probes_recons = [
-            SScanReconstructor(g.primary_ascan_dataset, nx=16, ny=16, thickness_mm=thickness_mm)
-            for g in dual
-            if g.primary_ascan_dataset is not None
-        ]
-        shared_bounds = (
-            min(r.v_min_mm for r in probes_recons),
-            max(r.v_max_mm for r in probes_recons),
-            min(r.w_min_mm for r in probes_recons),
-            max(r.w_max_mm for r in probes_recons),
-        )
-        self._reconstructors = [
-            SScanReconstructor(
-                g.primary_ascan_dataset,
-                nx=360,
-                ny=240,
-                thickness_mm=thickness_mm,
-                bounds_mm=shared_bounds,
+        self._syncing_zoom = True
+        try:
+            self._init_gate_from_group(self._group)
+            thickness_mm = (
+                self._doc.primary_specimen.thickness * 1000.0 if self._doc.primary_specimen else 25.0
             )
-            for g in dual
-            if g.primary_ascan_dataset is not None
-        ]
-        overlay = compute_weld_overlay(self._doc.primary_specimen, max_depth_mm=shared_bounds[3])
-        skews_str = " + ".join(
-            f"{g.primary_ascan_dataset.beam_dimension.beams[0].skew_angle:.0f}°"
-            for g in dual
-            if g.primary_ascan_dataset and g.primary_ascan_dataset.beam_dimension
-        )
-        self.sscan_view.configure_multi_geometry(
-            self._reconstructors,
-            overlay,
-            title_text=f"S-SCAN  (Dual-Sided Combined: {skews_str})",
-        )
 
-        self._refresh_cscan()
-        self._pick_initial_cursor()
-        self._refresh_bscan()
-        self._refresh_slice_views()
+            probes_recons = [
+                SScanReconstructor(g.primary_ascan_dataset, nx=16, ny=16, thickness_mm=thickness_mm)
+                for g in dual
+                if g.primary_ascan_dataset is not None
+            ]
+            shared_bounds = (
+                min(r.v_min_mm for r in probes_recons),
+                max(r.v_max_mm for r in probes_recons),
+                min(r.w_min_mm for r in probes_recons),
+                max(r.w_max_mm for r in probes_recons),
+            )
+            self._reconstructors = [
+                SScanReconstructor(
+                    g.primary_ascan_dataset,
+                    nx=360,
+                    ny=240,
+                    thickness_mm=thickness_mm,
+                    bounds_mm=shared_bounds,
+                )
+                for g in dual
+                if g.primary_ascan_dataset is not None
+            ]
+            overlay = compute_weld_overlay(self._doc.primary_specimen, max_depth_mm=shared_bounds[3])
+            skews_str = " + ".join(
+                f"{g.primary_ascan_dataset.beam_dimension.beams[0].skew_angle:.0f}°"
+                for g in dual
+                if g.primary_ascan_dataset and g.primary_ascan_dataset.beam_dimension
+            )
+            self.sscan_view.configure_multi_geometry(
+                self._reconstructors,
+                overlay,
+                title_text=f"S-SCAN  (Dual-Sided Combined: {skews_str})",
+            )
+
+            self._refresh_cscan(reset_range=True)
+            self._pick_initial_cursor()
+            self._refresh_bscan(reset_range=True)
+            self._refresh_slice_views(reset_range=True)
+            self._last_sscan_target_range = self._snapshot_sscan_target_range()
+        finally:
+            self._syncing_zoom = False
         return (self._gate_a_start_s * 1e6, self._gate_a_len_s * 1e6, self._gate_a_thresh)
 
     def select_group(self, group_index: int) -> tuple[float, float, float]:
@@ -239,24 +510,29 @@ class AnalysisWorkspace(QWidget):
             self.status_message.emit(f"Group {self._group.name} không có dataset AScanAmplitude.")
             return (8.0, 20.0, 20.0)
 
-        self._init_gate_from_group(self._group)
-        thickness_mm = (
-            self._doc.primary_specimen.thickness * 1000.0 if self._doc.primary_specimen else 25.0
-        )
-        recon = SScanReconstructor(ds, nx=320, ny=240, thickness_mm=thickness_mm)
-        self._reconstructors = [recon]
-        overlay = compute_weld_overlay(self._doc.primary_specimen, max_depth_mm=recon.w_max_mm)
-        self.sscan_view.configure_geometry(
-            recon,
-            overlay,
-            group_name=self._group.name,
-            modality_label=self._group.modality_label,
-        )
+        self._syncing_zoom = True
+        try:
+            self._init_gate_from_group(self._group)
+            thickness_mm = (
+                self._doc.primary_specimen.thickness * 1000.0 if self._doc.primary_specimen else 25.0
+            )
+            recon = SScanReconstructor(ds, nx=320, ny=240, thickness_mm=thickness_mm)
+            self._reconstructors = [recon]
+            overlay = compute_weld_overlay(self._doc.primary_specimen, max_depth_mm=recon.w_max_mm)
+            self.sscan_view.configure_geometry(
+                recon,
+                overlay,
+                group_name=self._group.name,
+                modality_label=self._group.modality_label,
+            )
 
-        self._refresh_cscan()
-        self._pick_initial_cursor()
-        self._refresh_bscan()
-        self._refresh_slice_views()
+            self._refresh_cscan(reset_range=True)
+            self._pick_initial_cursor()
+            self._refresh_bscan(reset_range=True)
+            self._refresh_slice_views(reset_range=True)
+            self._last_sscan_target_range = self._snapshot_sscan_target_range()
+        finally:
+            self._syncing_zoom = False
         return (self._gate_a_start_s * 1e6, self._gate_a_len_s * 1e6, self._gate_a_thresh)
 
     def _init_gate_from_group(self, group: GroupInfo) -> None:
@@ -319,14 +595,13 @@ class AnalysisWorkspace(QWidget):
             length=self._gate_a_len_s,
         )
 
-    def _refresh_cscan(self) -> None:
+    def _refresh_cscan(self, *, reset_range: bool = True) -> None:
         if self._reader is None or self._group is None:
             return
         gate_a = self._active_gate_a()
         custom_start = self._gate_a_start_s if self._gate_a_custom else None
         custom_len = self._gate_a_len_s if self._gate_a_custom else None
         if len(self._dual_groups) >= 2:
-            # Composite dual-sided C-Scan (max peak across both opposite-skew sides so ALL flaws show!)
             results = [
                 compute_cscan_chunked(
                     self._reader,
@@ -376,9 +651,11 @@ class AnalysisWorkspace(QWidget):
             gate_desc = f"Gate A ({gate_a.geometry}, per-beam)"
         else:
             gate_desc = f"Gate A [{self._gate_a_start_s * 1e6:.1f}–{(self._gate_a_start_s + self._gate_a_len_s) * 1e6:.1f} µs]"
-        self.cscan_view.set_cscan(self._cscan, group_name=title_grp, gate_desc=gate_desc)
+        self.cscan_view.set_cscan(
+            self._cscan, group_name=title_grp, gate_desc=gate_desc, reset_range=reset_range
+        )
 
-    def _refresh_bscan(self) -> None:
+    def _refresh_bscan(self, *, reset_range: bool = True) -> None:
         if self._reader is None or self._group is None or self._group.primary_ascan_dataset is None:
             return
         ds = self._group.primary_ascan_dataset
@@ -413,9 +690,10 @@ class AnalysisWorkspace(QWidget):
             angle_deg=ang,
             is_bipolar=ds.data_value.unit_min < 0.0,
             palette_name=self._palette_name,
+            reset_range=reset_range,
         )
 
-    def _refresh_slice_views(self) -> None:
+    def _refresh_slice_views(self, *, reset_range: bool = False) -> None:
         if self._reader is None or self._doc is None or self._group is None:
             return
         ds0 = self._group.primary_ascan_dataset
@@ -473,6 +751,15 @@ class AnalysisWorkspace(QWidget):
         t0_s = us_dim.offset + (beam.ultrasound_offset if beam else 0.0)
         time_us = (t0_s + np.arange(us_dim.quantity, dtype=np.float64) * us_dim.resolution) * 1e6
 
+        vel = beam.velocity if beam else active_group.velocity
+        ang_deg = beam.refracted_angle if beam else 0.0
+        cos_ang = abs(float(np.cos(np.deg2rad(ang_deg))))
+        if cos_ang < 0.05:
+            cos_ang = 1.0
+        mm_per_us = 0.5 * vel * cos_ang * 1e-3
+        us_per_mm = 1.0 / max(mm_per_us, 1e-9)
+        depth_mm = time_us * mm_per_us
+
         status_val: int | None = None
         status_dv = None
         st_ds = active_group.ascan_status_dataset
@@ -494,7 +781,7 @@ class AnalysisWorkspace(QWidget):
             ascan_scaled,
             us_dim.offset,
             us_dim.resolution,
-            beam.velocity if beam else active_group.velocity,
+            vel,
             scan_mm=scan_mm,
             index_mm=0.0,
             thickness_mm=thickness_mm,
@@ -512,32 +799,42 @@ class AnalysisWorkspace(QWidget):
         if ga_len_s <= 0.0:
             ga_start_s = t0_s
             ga_len_s = us_dim.quantity * us_dim.resolution
-        gate_a_tuple = (ga_start_s * 1e6, ga_len_s * 1e6, gate_a.threshold)
+        gate_a_depth = (
+            ga_start_s * 1e6 * mm_per_us,
+            (ga_start_s + ga_len_s) * 1e6 * mm_per_us,
+            gate_a.threshold,
+        )
 
-        gate_b_tuple = None
+        gate_b_depth = None
         if len(active_group.gates) >= 2:
             gb = active_group.gates[1]
             gb_start = gb.start_for_beam(self._beam_idx)
             gb_len = gb.length_for_beam(self._beam_idx)
             if gb_len > 0.0:
-                gate_b_tuple = (gb_start * 1e6, gb_len * 1e6, gb.threshold)
+                gate_b_depth = (
+                    gb_start * 1e6 * mm_per_us,
+                    (gb_start + gb_len) * 1e6 * mm_per_us,
+                    gb.threshold,
+                )
 
         peak_pt = (
-            (float(time_us[ro.peak_sample_idx]), float(ascan_scaled[ro.peak_sample_idx]))
-            if ro.has_data and time_us.size > ro.peak_sample_idx
+            (float(ascan_scaled[ro.peak_sample_idx]), float(depth_mm[ro.peak_sample_idx]))
+            if ro.has_data and depth_mm.size > ro.peak_sample_idx
             else None
         )
         self.ascan_view.update_waveform(
-            time_us,
+            depth_mm,
             ascan_scaled,
             group_name=active_group.name,
             angle_deg=ro.angle_deg,
             scan_mm=scan_mm,
-            gate_a=gate_a_tuple,
-            gate_b=gate_b_tuple,
+            us_per_mm=us_per_mm,
+            gate_a_depth=gate_a_depth,
+            gate_b_depth=gate_b_depth,
             peak_pt=peak_pt,
             is_bipolar=ds.data_value.unit_min < 0.0,
             has_data=ro.has_data,
+            reset_range=reset_range,
         )
 
         sec_val = (
@@ -564,16 +861,16 @@ class AnalysisWorkspace(QWidget):
         else:
             self._v_idx = sec_idx
         if beam_changed and not self._merged_bscan:
-            self._refresh_bscan()
-        self._refresh_slice_views()
+            self._refresh_bscan(reset_range=False)
+        self._refresh_slice_views(reset_range=False)
 
     def _on_scan_selected(self, scan_idx: int) -> None:
         self._scan_idx = scan_idx
-        self._refresh_slice_views()
+        self._refresh_slice_views(reset_range=False)
 
     def _on_beam_selected(self, beam_idx: int) -> None:
         if beam_idx != self._beam_idx:
             self._beam_idx = beam_idx
             if not self._merged_bscan:
-                self._refresh_bscan()
-            self._refresh_slice_views()
+                self._refresh_bscan(reset_range=False)
+            self._refresh_slice_views(reset_range=False)

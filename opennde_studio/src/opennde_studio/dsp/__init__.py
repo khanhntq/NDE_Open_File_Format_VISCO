@@ -1,6 +1,6 @@
 """DSP subpackage for scaling, colormaps, gates/C-Scan, S-Scan reconstruction, and weld overlay."""
 
-from .colormaps import PALETTE_REGISTRY, get_lut, get_pg_colormap
+from .colormaps import PALETTE_REGISTRY, get_lut, get_pg_colormap, is_light_palette
 from .gates import CScanResult, compute_bscan_scaled, compute_cscan_chunked
 from .scaling import (
     OmniPcReadout,
@@ -36,6 +36,7 @@ __all__ = [
     "fold_depth",
     "get_lut",
     "get_pg_colormap",
+    "is_light_palette",
     "scale_values",
     "skew_flips_v_axis",
     "skew_sign_for_angle",
