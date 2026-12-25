@@ -58,6 +58,7 @@ class OmniPcRibbon(QWidget):
     group_changed = Signal(int)
     palette_changed = Signal(str)
     merged_bscan_toggled = Signal(bool)
+    corrected_cscan_toggled = Signal(bool)
     weld_overlay_toggled = Signal(bool)
     video_smooth_toggled = Signal(bool)
     cscan_mode_changed = Signal(str)  # "peak" | "tof"
@@ -303,6 +304,13 @@ class OmniPcRibbon(QWidget):
         self.merged_bscan_btn.toggled.connect(self._on_merged_bscan_toggled)
         lay.addWidget(self.merged_bscan_btn)
 
+        self.corrected_cscan_btn = QPushButton(tr("btn.corrected_cscan_off"))
+        self.corrected_cscan_btn.setCheckable(True)
+        self.corrected_cscan_btn.setChecked(False)
+        self.corrected_cscan_btn.setToolTip(tr("tooltip.corrected_cscan"))
+        self.corrected_cscan_btn.toggled.connect(self._on_corrected_cscan_toggled)
+        lay.addWidget(self.corrected_cscan_btn)
+
         self.weld_overlay_btn = QPushButton(tr("btn.weld_overlay_on"))
         self.weld_overlay_btn.setCheckable(True)
         self.weld_overlay_btn.setChecked(True)
@@ -387,6 +395,10 @@ class OmniPcRibbon(QWidget):
         self.merged_bscan_btn.setText(
             tr("btn.merged_bscan_on") if self.merged_bscan_btn.isChecked() else tr("btn.merged_bscan_off")
         )
+        self.corrected_cscan_btn.setText(
+            tr("btn.corrected_cscan_on") if self.corrected_cscan_btn.isChecked() else tr("btn.corrected_cscan_off")
+        )
+        self.corrected_cscan_btn.setToolTip(tr("tooltip.corrected_cscan"))
         self.weld_overlay_btn.setText(
             tr("btn.weld_overlay_on") if self.weld_overlay_btn.isChecked() else tr("btn.weld_overlay_off")
         )
@@ -432,6 +444,12 @@ class OmniPcRibbon(QWidget):
     def _on_merged_bscan_toggled(self, checked: bool) -> None:
         self.merged_bscan_btn.setText(tr("btn.merged_bscan_on") if checked else tr("btn.merged_bscan_off"))
         self.merged_bscan_toggled.emit(checked)
+
+    def _on_corrected_cscan_toggled(self, checked: bool) -> None:
+        self.corrected_cscan_btn.setText(
+            tr("btn.corrected_cscan_on") if checked else tr("btn.corrected_cscan_off")
+        )
+        self.corrected_cscan_toggled.emit(checked)
 
     def _on_weld_overlay_toggled(self, checked: bool) -> None:
         self.weld_overlay_btn.setText(tr("btn.weld_overlay_on") if checked else tr("btn.weld_overlay_off"))

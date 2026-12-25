@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from opennde_studio.dsp.scaling import decode_status_flags, scale_values
+from opennde_studio.dsp.sscan_reconstruct import skew_sign_for_angle
 from opennde_studio.io.hdf5_reader import NdeFileReader
 from opennde_studio.models import BeamInfo, DatasetInfo, GateInfo, GroupInfo
 
@@ -23,11 +24,14 @@ class CScanResult:
     peak_tof_us: np.ndarray  # Shape (n_scan, n_secondary)
     has_data_mask: np.ndarray  # Shape (n_scan, n_secondary), bool
     scan_coords_mm: np.ndarray  # Length n_scan
-    secondary_coords: np.ndarray  # Angles (deg) for Sectorial PAUT, or Index V (mm) for Linear/Raster
-    secondary_label: str  # e.g. "Beam Angle (°)" or "Index V (mm)"
-    secondary_axis_kind: str = "angle"  # "angle" | "v_mm" | "u_mm" | "beam_index" | "channel"
+    secondary_coords: np.ndarray  # Angles (deg) for Uncorrected Sectorial, or Index V (mm) for Linear/Corrected
+    secondary_label: str  # e.g. "Beam Angle (°)" or "Index V — Weld Center = 0 (mm)"
+    secondary_axis_kind: str = "angle"  # "angle" | "v_mm" | "corrected_v_mm" | "u_mm" | "beam_index" | "channel"
+    is_corrected: bool = False
     sec_to_v_idx: np.ndarray | None = None
     sec_to_beam_idx: np.ndarray | None = None
+    dominant_beam_idx: np.ndarray | None = None  # Shape (n_scan, n_secondary), int32 (-1 if invalid)
+    fallback_beam_idx: np.ndarray | None = None  # Shape (n_secondary,), int32 fallback beam per bin
 
 
 def _classify_beam_secondary_axis(beams: list[BeamInfo]) -> tuple[np.ndarray, str, str]:
@@ -51,6 +55,60 @@ def _classify_beam_secondary_axis(beams: list[BeamInfo]) -> tuple[np.ndarray, st
     return np.arange(1, n_sec + 1, dtype=np.float64), "Beam #", "beam_index"
 
 
+def compute_cscan_index_bounds(
+    group: GroupInfo,
+    *,
+    gate: GateInfo | None = None,
+    gate_start_s: float | None = None,
+    gate_length_s: float | None = None,
+) -> tuple[float, float] | None:
+    """Compute physical Index-Axis (V mm) bounds covered by Gate A across all beams of a group."""
+    ds = group.primary_ascan_dataset
+    if ds is None:
+        return None
+    us_axis = ds.axis_index("Ultrasound")
+    beam_axis = ds.axis_index("Beam")
+    if us_axis is None or beam_axis is None:
+        return None
+    us_dim = ds.dimensions[us_axis]
+    beams = ds.dimensions[beam_axis].beams
+    if not beams or us_dim.quantity <= 0:
+        return None
+
+    n_beam = len(beams)
+    n_us = us_dim.quantity
+    t0_per_beam = np.array([us_dim.offset + b.ultrasound_offset for b in beams], dtype=np.float64)
+    i0_per_beam, i1_per_beam, _, _, _ = _build_gate_windows(
+        n_sec=n_beam,
+        n_us=n_us,
+        t0_per_sec=t0_per_beam,
+        us_res_s=us_dim.resolution,
+        gate=gate,
+        gate_start_s=gate_start_s,
+        gate_length_s=gate_length_s,
+    )
+
+    v_pts: list[float] = []
+    for b_i, b in enumerate(beams):
+        sign = skew_sign_for_angle(b.skew_angle)
+        sin_a = float(np.sin(np.deg2rad(b.refracted_angle)))
+        v0_mm = b.v_offset * 1000.0
+        t_start = max(0.0, float(t0_per_beam[b_i] + i0_per_beam[b_i] * us_dim.resolution))
+        t_end = max(t_start, float(t0_per_beam[b_i] + i1_per_beam[b_i] * us_dim.resolution))
+        p_start_mm = 0.5 * b.velocity * t_start * 1000.0
+        p_end_mm = 0.5 * b.velocity * t_end * 1000.0
+        v_pts.append(v0_mm + sign * p_start_mm * sin_a)
+        v_pts.append(v0_mm + sign * p_end_mm * sin_a)
+
+    if not v_pts:
+        return None
+    v_min, v_max = min(v_pts), max(v_pts)
+    if v_max - v_min < 1.0:
+        v_min -= 0.5
+        v_max += 0.5
+    return (float(v_min), float(v_max))
+
+
 def compute_cscan_chunked(
     reader: NdeFileReader,
     group: GroupInfo,
@@ -60,8 +118,11 @@ def compute_cscan_chunked(
     gate_length_s: float | None = None,
     v_index: int = 0,
     chunk_steps: int = 128,
+    corrected: bool = False,
+    v_bounds_mm: tuple[float, float] | None = None,
+    n_v_bins: int | None = None,
 ) -> CScanResult:
-    """Compute C-Scan Peak Amplitude (%) and TOF (µs) in memory-bounded HDF5 chunks."""
+    """Compute Uncorrected (Angle/VPA) or Volume-Corrected (Index Axis V mm) C-Scan in bounded HDF5 chunks."""
     ds = group.primary_ascan_dataset
     if ds is None:
         raise ValueError(f"Group {group.name} does not contain an AScanAmplitude dataset.")
@@ -85,7 +146,7 @@ def compute_cscan_chunked(
 
     # 4D Raster PAUT (both VCoordinate > 1 and Beam > 1, e.g. HydroFORM / 0° Linear corrosion raster)
     if has_multi_v and has_multi_beam:
-        return _compute_4d_raster_paut_cscan(
+        res_4d = _compute_4d_raster_paut_cscan(
             reader,
             group,
             ds,
@@ -98,6 +159,31 @@ def compute_cscan_chunked(
             gate_start_s=gate_start_s,
             gate_length_s=gate_length_s,
             chunk_steps=chunk_steps,
+        )
+        if corrected:
+            res_4d.secondary_axis_kind = "corrected_v_mm"
+            res_4d.secondary_label = "Index V — Weld Center = 0 (mm)"
+            res_4d.is_corrected = True
+        return res_4d
+
+    # Volume-Corrected C-Scan (Index Axis Projection V = V0 + skew_sign * P(t) * sin(angle))
+    if corrected and beam_axis is not None and not has_multi_v and beams:
+        return _compute_corrected_paut_cscan(
+            reader,
+            group,
+            ds,
+            scan_axis=scan_axis,
+            beam_axis=beam_axis,
+            us_axis=us_axis,
+            scan_coords_mm=scan_coords_mm,
+            beams=beams,
+            gate=gate,
+            gate_start_s=gate_start_s,
+            gate_length_s=gate_length_s,
+            v_index=v_index,
+            chunk_steps=chunk_steps,
+            v_bounds_mm=v_bounds_mm,
+            n_v_bins=n_v_bins,
         )
 
     # Determine secondary display axis: Beam (Sectorial Angle OR Linear Index V/U) or VCoordinate (Raster UT)
@@ -222,6 +308,253 @@ def compute_cscan_chunked(
         secondary_coords=sec_coords,
         secondary_label=sec_label,
         secondary_axis_kind=sec_kind,
+        is_corrected=False,
+    )
+
+
+def _compute_corrected_paut_cscan(
+    reader: NdeFileReader,
+    group: GroupInfo,
+    ds: DatasetInfo,
+    *,
+    scan_axis: int,
+    beam_axis: int,
+    us_axis: int,
+    scan_coords_mm: np.ndarray,
+    beams: list[BeamInfo],
+    gate: GateInfo | None,
+    gate_start_s: float | None,
+    gate_length_s: float | None,
+    v_index: int,
+    chunk_steps: int,
+    v_bounds_mm: tuple[float, float] | None,
+    n_v_bins: int | None,
+) -> CScanResult:
+    """Compute Volume-Corrected C-Scan projected onto the physical Index Axis V (mm).
+
+    Uses each beam's known refracted angle, skew angle, exit offset (vCoordinateOffset),
+    velocity, and ultrasoundOffset to project every Gate A sample to:
+        V(b, t) = V0_b + skew_sign_b * (0.5 * vel_b * t * 1000) * sin(theta_b)
+    and aggregates peak amplitude, TOF, and dominant beam index across all beams using
+    vectorized C-level `np.maximum.reduceat` with full `AScanStatus.hasData` masking.
+    """
+    us_dim = ds.dimensions[us_axis]
+    n_scan = scan_coords_mm.size
+    n_beam = len(beams)
+    n_us = us_dim.quantity
+
+    vel_b = np.array([b.velocity for b in beams], dtype=np.float64)
+    ang_rad_b = np.deg2rad(np.array([b.refracted_angle for b in beams], dtype=np.float64))
+    sin_b = np.sin(ang_rad_b)
+    sign_b = np.array([skew_sign_for_angle(b.skew_angle) for b in beams], dtype=np.float64)
+    v0_mm_b = np.array([b.v_offset * 1000.0 for b in beams], dtype=np.float64)
+    t0_per_beam = np.array([us_dim.offset + b.ultrasound_offset for b in beams], dtype=np.float64)
+
+    # Straight-beam (0°) Linear PAUT: sin(angle) ~ 0, so physical Index V equals beam exit v0_mm
+    if float(np.max(np.abs(sin_b))) <= 0.05:
+        uncorr = compute_cscan_chunked(
+            reader,
+            group,
+            gate=gate,
+            gate_start_s=gate_start_s,
+            gate_length_s=gate_length_s,
+            v_index=v_index,
+            chunk_steps=chunk_steps,
+            corrected=False,
+        )
+        if float(v0_mm_b.max() - v0_mm_b.min()) > 0.1:
+            order = np.argsort(v0_mm_b, kind="mergesort")
+            coords = v0_mm_b[order]
+        else:
+            order = np.arange(n_beam, dtype=np.int64)
+            coords = uncorr.secondary_coords
+        amp_s = uncorr.peak_amp_pct[:, order]
+        tof_s = uncorr.peak_tof_us[:, order]
+        mask_s = uncorr.has_data_mask[:, order]
+        dom_b = np.where(mask_s, order[None, :].astype(np.int32), -1).astype(np.int32)
+        return CScanResult(
+            peak_amp_pct=amp_s,
+            peak_tof_us=tof_s,
+            has_data_mask=mask_s,
+            scan_coords_mm=scan_coords_mm,
+            secondary_coords=coords,
+            secondary_label="Index V — Weld Center = 0 (mm)",
+            secondary_axis_kind="corrected_v_mm",
+            is_corrected=True,
+            dominant_beam_idx=dom_b,
+            fallback_beam_idx=order.astype(np.int32),
+        )
+
+    _, _, global_i0, global_i1, gate_mask = _build_gate_windows(
+        n_sec=n_beam,
+        n_us=n_us,
+        t0_per_sec=t0_per_beam,
+        us_res_s=us_dim.resolution,
+        gate=gate,
+        gate_start_s=gate_start_s,
+        gate_length_s=gate_length_s,
+    )
+    n_win = global_i1 - global_i0 + 1
+    k_rel = np.arange(n_win, dtype=np.float64)
+    t_bk = t0_per_beam[:, None] + (global_i0 + k_rel[None, :]) * us_dim.resolution
+    p_bk_mm = np.maximum(0.0, 0.5 * vel_b[:, None] * t_bk * 1000.0)
+    v_bk_mm = v0_mm_b[:, None] + (sign_b * sin_b)[:, None] * p_bk_mm
+    tof_bk_us = (t_bk * 1e6).astype(np.float32)
+
+    valid_bk = gate_mask if gate_mask is not None else np.ones((n_beam, n_win), dtype=bool)
+    if v_bounds_mm is not None:
+        v_min, v_max = float(min(v_bounds_mm)), float(max(v_bounds_mm))
+    elif np.any(valid_bk):
+        v_min = float(v_bk_mm[valid_bk].min())
+        v_max = float(v_bk_mm[valid_bk].max())
+    else:
+        v_min, v_max = -20.0, 20.0
+    if v_max - v_min < 1.0:
+        v_min -= 0.5
+        v_max += 0.5
+
+    # Guarantee zero interior gaps by keeping bin pitch >= 1.15x median per-sample lateral step
+    dv_per_sample = 0.5 * vel_b * us_dim.resolution * 1000.0 * np.abs(sin_b)
+    pos_steps = dv_per_sample[dv_per_sample > 1e-6]
+    min_bin_dv = max(0.20, float(np.median(pos_steps)) * 1.15) if pos_steps.size else 0.25
+    if n_v_bins is None:
+        n_v = int(np.clip(round((v_max - v_min) / min_bin_dv) + 1, 64, 240))
+    else:
+        n_v = max(16, int(n_v_bins))
+
+    v_grid = np.linspace(v_min, v_max, n_v, dtype=np.float64)
+    dv = (v_max - v_min) / max(1, n_v - 1)
+
+    in_bounds = valid_bk & (v_bk_mm >= v_min - 0.5 * dv) & (v_bk_mm <= v_max + 0.5 * dv)
+    valid_b, valid_k = np.nonzero(in_bounds)
+
+    peak_amp = np.full((n_scan, n_v), np.nan, dtype=np.float32)
+    peak_tof = np.full((n_scan, n_v), np.nan, dtype=np.float32)
+    valid_mask = np.zeros((n_scan, n_v), dtype=bool)
+    dom_beam = np.full((n_scan, n_v), -1, dtype=np.int32)
+    fallback_beam = np.full(n_v, -1, dtype=np.int32)
+
+    if valid_b.size == 0:
+        return CScanResult(
+            peak_amp_pct=peak_amp,
+            peak_tof_us=peak_tof,
+            has_data_mask=valid_mask,
+            scan_coords_mm=scan_coords_mm,
+            secondary_coords=v_grid,
+            secondary_label="Index V — Weld Center = 0 (mm)",
+            secondary_axis_kind="corrected_v_mm",
+            is_corrected=True,
+            dominant_beam_idx=dom_beam,
+            fallback_beam_idx=fallback_beam,
+        )
+
+    bin_ids = np.clip(np.round((v_bk_mm[valid_b, valid_k] - v_min) / dv).astype(np.int32), 0, n_v - 1)
+    order = np.argsort(bin_ids, kind="mergesort")
+    bin_sorted = bin_ids[order]
+    b_sorted = valid_b[order].astype(np.int32)
+    k_sorted = valid_k[order].astype(np.int32)
+    tof_sorted = tof_bk_us[b_sorted, k_sorted]
+    unique_bins, group_starts, group_counts = np.unique(bin_sorted, return_index=True, return_counts=True)
+
+    for u_b, g_s, g_c in zip(unique_bins, group_starts, group_counts):
+        fallback_beam[int(u_b)] = int(b_sorted[int(g_s) + int(g_c) // 2])
+
+    polarity = gate.threshold_polarity if gate else "Positive"
+    if ds.data_value.unit_min < 0.0 and gate is None:
+        polarity = "Absolute"
+
+    h5_amp = reader.get_hdf5_dataset(ds.path)
+    status_ds = group.ascan_status_dataset
+    h5_status = reader.get_hdf5_dataset(status_ds.path) if status_ds and status_ds.path in reader.h5 else None
+    flat_pos = np.arange(b_sorted.size, dtype=np.int32)[None, :]
+
+    for start in range(0, n_scan, chunk_steps):
+        stop = min(start + chunk_steps, n_scan)
+        c_len = stop - start
+        slices: list[int | slice] = []
+        axis_order: list[str] = []
+        for idx, dim in enumerate(ds.dimensions):
+            if idx == scan_axis:
+                slices.append(slice(start, stop))
+                axis_order.append("scan")
+            elif idx == beam_axis:
+                slices.append(slice(None))
+                axis_order.append("beam")
+            elif idx == us_axis:
+                slices.append(slice(global_i0, global_i1 + 1))
+                axis_order.append("us")
+            else:
+                slices.append(int(np.clip(v_index, 0, max(0, dim.quantity - 1))))
+
+        raw_chunk = np.asarray(h5_amp[tuple(slices)])
+        scaled = scale_values(raw_chunk, ds.data_value)
+        perm = [axis_order.index("scan"), axis_order.index("beam"), axis_order.index("us")]
+        if perm != [0, 1, 2]:
+            scaled = np.transpose(scaled, perm)
+
+        hd_chunk = np.ones((c_len, n_beam), dtype=bool)
+        if h5_status is not None and status_ds is not None:
+            st_slices: list[int | slice] = []
+            st_order: list[str] = []
+            st_scan = status_ds.scan_axis_index
+            st_beam = status_ds.axis_index("Beam")
+            for idx, dim in enumerate(status_ds.dimensions):
+                if idx == st_scan:
+                    st_slices.append(slice(start, stop))
+                    st_order.append("scan")
+                elif idx == st_beam:
+                    st_slices.append(slice(None))
+                    st_order.append("beam")
+                else:
+                    st_slices.append(int(np.clip(v_index, 0, max(0, dim.quantity - 1))))
+            st_raw = np.asarray(h5_status[tuple(st_slices)])
+            hd, _, _ = decode_status_flags(st_raw, status_ds.data_value)
+            if "beam" not in st_order:
+                hd = np.broadcast_to(hd[:, None], (c_len, n_beam))
+            elif st_order == ["beam", "scan"]:
+                hd = hd.T
+            if hd.shape == (c_len, n_beam):
+                hd_chunk = hd
+
+        if polarity == "Absolute":
+            metric = np.abs(scaled)
+        elif polarity == "Negative":
+            metric = -scaled
+        else:
+            metric = scaled
+
+        metric = np.where(hd_chunk[:, :, None], metric, -np.inf)
+        vals = metric[:, b_sorted, k_sorted]
+        max_v = np.maximum.reduceat(vals, group_starts, axis=1)
+        has_any = np.isfinite(max_v)
+
+        expanded_max = np.repeat(max_v, group_counts, axis=1)
+        is_win = (vals == expanded_max) & np.isfinite(vals)
+        win_pos = np.maximum.reduceat(np.where(is_win, flat_pos, -1), group_starts, axis=1)
+        safe_pos = np.maximum(win_pos, 0)
+
+        if polarity == "Negative":
+            raw_vals = scaled[:, b_sorted, k_sorted]
+            amp_out = np.where(has_any, np.abs(np.take_along_axis(raw_vals, safe_pos, axis=1)), np.nan)
+        else:
+            amp_out = np.where(has_any, max_v, np.nan)
+
+        peak_amp[start:stop, unique_bins] = amp_out.astype(np.float32)
+        peak_tof[start:stop, unique_bins] = np.where(has_any, tof_sorted[safe_pos], np.nan).astype(np.float32)
+        valid_mask[start:stop, unique_bins] = has_any
+        dom_beam[start:stop, unique_bins] = np.where(has_any, b_sorted[safe_pos], -1).astype(np.int32)
+
+    return CScanResult(
+        peak_amp_pct=peak_amp,
+        peak_tof_us=peak_tof,
+        has_data_mask=valid_mask,
+        scan_coords_mm=scan_coords_mm,
+        secondary_coords=v_grid,
+        secondary_label="Index V — Weld Center = 0 (mm)",
+        secondary_axis_kind="corrected_v_mm",
+        is_corrected=True,
+        dominant_beam_idx=dom_beam,
+        fallback_beam_idx=fallback_beam,
     )
 
 

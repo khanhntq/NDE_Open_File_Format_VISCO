@@ -12,6 +12,7 @@ from opennde_studio.dsp import (
     SScanReconstructor,
     compute_bscan_scaled,
     compute_cscan_chunked,
+    compute_cscan_index_bounds,
     compute_gate_readout,
     compute_weld_overlay,
     scale_values,
@@ -45,7 +46,10 @@ class AnalysisWorkspace(QWidget):
         self._scan_idx = 0
         self._beam_idx = 0
         self._v_idx = 0
+        self._cscan_sec_idx = 0
         self._merged_bscan = True
+        self._corrected_cscan = False
+        self._corrected_v_cursor_mm: float | None = None
         self._palette_name = "OmniScan Classic (White BG)"
         self._gate_a_start_s = 8.0e-6
         self._gate_a_len_s = 20.0e-6
@@ -183,8 +187,8 @@ class AnalysisWorkspace(QWidget):
         if self._syncing_zoom or not self._reconstructors or self._cscan is None:
             return
         kind = self._cscan.secondary_axis_kind
-        if kind == "v_mm":
-            # Linear PAUT: C-Scan Y (Index V mm) maps 1:1 to S-Scan X (Index V mm)
+        if kind in ("v_mm", "corrected_v_mm"):
+            # Linear PAUT or Volume-Corrected C-Scan: C-Scan Y (Index V mm) maps 1:1 to S-Scan X (Index V mm)
             v_lo, v_hi = float(min(y_range)), float(max(y_range))
             if v_hi - v_lo <= 1e-6:
                 return
@@ -333,7 +337,7 @@ class AnalysisWorkspace(QWidget):
         vx0, vx1 = float(min(tr[0])), float(max(tr[0]))
         wy0, wy1 = float(min(tr[1])), float(max(tr[1]))
 
-        if self._cscan.secondary_axis_kind == "v_mm":
+        if self._cscan.secondary_axis_kind in ("v_mm", "corrected_v_mm"):
             if vx1 - vx0 >= 0.5:
                 self.cscan_view.plot.setYRange(vx0, vx1, padding=0.02)
             return
@@ -444,8 +448,25 @@ class AnalysisWorkspace(QWidget):
         self._merged_bscan = merged
         self._refresh_bscan(reset_range=False)
 
+    def set_corrected_cscan(self, corrected: bool) -> None:
+        """Switch C-Scan between Uncorrected (Angle / VPA) and Volume-Corrected (Index Axis V mm)."""
+        self._corrected_cscan = bool(corrected)
+        self._corrected_v_cursor_mm = None
+        if self._reader is None or self._group is None:
+            return
+        cur_x = self.cscan_view.plot.viewRange()[0]
+        self._syncing_zoom = True
+        try:
+            self._refresh_cscan(reset_range=True)
+            if cur_x[1] > cur_x[0]:
+                self.cscan_view.plot.setXRange(float(cur_x[0]), float(cur_x[1]), padding=0.0)
+            self._refresh_slice_views(reset_range=False)
+        finally:
+            self._syncing_zoom = False
+
     def set_weld_overlay_visible(self, visible: bool) -> None:
         self.sscan_view.set_weld_overlay_visible(visible)
+        self.cscan_view.set_weld_overlay_visible(visible)
 
     def set_cscan_mode(self, mode: str) -> None:
         self.cscan_view.set_display_mode(mode)
@@ -455,7 +476,8 @@ class AnalysisWorkspace(QWidget):
         self._gate_a_start_s = start_us * 1e-6
         self._gate_a_len_s = length_us * 1e-6
         self._gate_a_thresh = threshold_pct
-        self._refresh_cscan(reset_range=False)
+        self._corrected_v_cursor_mm = None
+        self._refresh_cscan(reset_range=self._corrected_cscan)
         self._refresh_slice_views(reset_range=False)
 
     def load_reader(
@@ -481,6 +503,7 @@ class AnalysisWorkspace(QWidget):
 
         self._dual_groups = dual
         self._group = dual[0]
+        self._corrected_v_cursor_mm = None
         ds0 = self._group.primary_ascan_dataset
         if ds0 is None:
             return (8.0, 20.0, 20.0)
@@ -515,6 +538,7 @@ class AnalysisWorkspace(QWidget):
                 if g.primary_ascan_dataset is not None
             ]
             overlay = compute_weld_overlay(self._doc.primary_specimen, max_depth_mm=shared_bounds[3])
+            self.cscan_view.set_weld_overlay(overlay)
             skews_str = " + ".join(
                 f"{g.primary_ascan_dataset.beam_dimension.beams[0].skew_angle:.0f}°"
                 for g in dual
@@ -540,6 +564,7 @@ class AnalysisWorkspace(QWidget):
             return (8.0, 20.0, 20.0)
 
         self._dual_groups = []
+        self._corrected_v_cursor_mm = None
         idx = int(np.clip(group_index, 0, len(self._doc.groups) - 1))
         self._group = self._doc.groups[idx]
         ds = self._group.primary_ascan_dataset
@@ -556,6 +581,7 @@ class AnalysisWorkspace(QWidget):
             recon = SScanReconstructor(ds, nx=320, ny=240, thickness_mm=thickness_mm)
             self._reconstructors = [recon]
             overlay = compute_weld_overlay(self._doc.primary_specimen, max_depth_mm=recon.w_max_mm)
+            self.cscan_view.set_weld_overlay(overlay)
             self.sscan_view.configure_geometry(
                 recon,
                 overlay,
@@ -605,7 +631,18 @@ class AnalysisWorkspace(QWidget):
             flat_best = int(np.nanargmax(self._cscan.peak_amp_pct))
             best_s, best_sec = np.unravel_index(flat_best, self._cscan.peak_amp_pct.shape)
             self._scan_idx = int(best_s)
-            if self._cscan.sec_to_v_idx is not None and best_sec < self._cscan.sec_to_v_idx.size:
+            self._cscan_sec_idx = int(best_sec)
+            if self._cscan.is_corrected:
+                self._corrected_v_cursor_mm = float(self._cscan.secondary_coords[best_sec])
+                if self._cscan.dominant_beam_idx is not None:
+                    b_win = int(self._cscan.dominant_beam_idx[best_s, best_sec])
+                    if b_win >= 0:
+                        self._beam_idx = b_win
+                    elif self._cscan.fallback_beam_idx is not None and best_sec < self._cscan.fallback_beam_idx.size:
+                        fb = int(self._cscan.fallback_beam_idx[best_sec])
+                        if fb >= 0:
+                            self._beam_idx = fb
+            elif self._cscan.sec_to_v_idx is not None and best_sec < self._cscan.sec_to_v_idx.size:
                 self._v_idx = int(self._cscan.sec_to_v_idx[best_sec])
                 if self._cscan.sec_to_beam_idx is not None and best_sec < self._cscan.sec_to_beam_idx.size:
                     self._beam_idx = int(self._cscan.sec_to_beam_idx[best_sec])
@@ -619,6 +656,7 @@ class AnalysisWorkspace(QWidget):
         elif ds:
             self._scan_idx = (ds.scan_dimension.quantity // 2) if ds.scan_dimension else 0
             self._beam_idx = (len(ds.beam_dimension.beams) // 2) if ds.beam_dimension else 0
+            self._cscan_sec_idx = self._beam_idx
 
     def _active_gate_a(self) -> GateInfo:
         if not self._gate_a_custom and self._native_gate_a is not None:
@@ -645,6 +683,28 @@ class AnalysisWorkspace(QWidget):
         custom_start = self._gate_a_start_s if self._gate_a_custom else None
         custom_len = self._gate_a_len_s if self._gate_a_custom else None
         if len(self._dual_groups) >= 2:
+            v_bounds_shared: tuple[float, float] | None = None
+            n_v_shared: int | None = None
+            if self._corrected_cscan:
+                b_list = [
+                    b
+                    for g in self._dual_groups
+                    if (
+                        b := compute_cscan_index_bounds(
+                            g,
+                            gate=gate_a,
+                            gate_start_s=custom_start,
+                            gate_length_s=custom_len,
+                        )
+                    )
+                    is not None
+                ]
+                if b_list:
+                    v_min_u = min(b[0] for b in b_list)
+                    v_max_u = max(b[1] for b in b_list)
+                    v_bounds_shared = (v_min_u, v_max_u)
+                    n_v_shared = int(np.clip(round((v_max_u - v_min_u) / 0.25) + 1, 80, 240))
+
             results = [
                 compute_cscan_chunked(
                     self._reader,
@@ -653,6 +713,9 @@ class AnalysisWorkspace(QWidget):
                     gate_start_s=custom_start,
                     gate_length_s=custom_len,
                     v_index=self._v_idx,
+                    corrected=self._corrected_cscan,
+                    v_bounds_mm=v_bounds_shared,
+                    n_v_bins=n_v_shared,
                 )
                 for g in self._dual_groups
             ]
@@ -660,6 +723,8 @@ class AnalysisWorkspace(QWidget):
             comp_amp = base.peak_amp_pct.copy()
             comp_tof = base.peak_tof_us.copy()
             comp_mask = base.has_data_mask.copy()
+            comp_dom = base.dominant_beam_idx.copy() if base.dominant_beam_idx is not None else None
+            comp_fb = base.fallback_beam_idx.copy() if base.fallback_beam_idx is not None else None
             src_idx = np.zeros(comp_amp.shape, dtype=np.int32)
             for g_i, r_other in enumerate(results[1:], start=1):
                 if r_other.peak_amp_pct.shape == comp_amp.shape:
@@ -668,6 +733,10 @@ class AnalysisWorkspace(QWidget):
                     comp_tof = np.where(take, r_other.peak_tof_us, comp_tof)
                     src_idx = np.where(take, g_i, src_idx)
                     comp_mask |= r_other.has_data_mask
+                    if comp_dom is not None and r_other.dominant_beam_idx is not None:
+                        comp_dom = np.where(take, r_other.dominant_beam_idx, comp_dom)
+                    if comp_fb is not None and r_other.fallback_beam_idx is not None:
+                        comp_fb = np.where(comp_fb < 0, r_other.fallback_beam_idx, comp_fb)
             self._cscan_source_group_idx = src_idx
             self._cscan = CScanResult(
                 peak_amp_pct=comp_amp,
@@ -677,10 +746,13 @@ class AnalysisWorkspace(QWidget):
                 secondary_coords=base.secondary_coords,
                 secondary_label=base.secondary_label,
                 secondary_axis_kind=base.secondary_axis_kind,
+                is_corrected=base.is_corrected,
                 sec_to_v_idx=base.sec_to_v_idx,
                 sec_to_beam_idx=base.sec_to_beam_idx,
+                dominant_beam_idx=comp_dom,
+                fallback_beam_idx=comp_fb,
             )
-            title_grp = "Dual-Sided Combined (90° + 270°)"
+            title_grp = "Dual 90°+270°"
         else:
             self._cscan_source_group_idx = None
             self._cscan = compute_cscan_chunked(
@@ -690,11 +762,12 @@ class AnalysisWorkspace(QWidget):
                 gate_start_s=custom_start,
                 gate_length_s=custom_len,
                 v_index=self._v_idx,
+                corrected=self._corrected_cscan,
             )
             title_grp = self._group.name
 
         if not self._gate_a_custom and gate_a.starts:
-            gate_desc = f"Gate A ({gate_a.geometry}, per-beam)"
+            gate_desc = "Gate A (TD)" if gate_a.geometry == "TrueDepth" else f"Gate A ({gate_a.geometry})"
         else:
             gate_desc = f"Gate A [{self._gate_a_start_s * 1e6:.1f}–{(self._gate_a_start_s + self._gate_a_len_s) * 1e6:.1f} µs]"
         self.cscan_view.set_cscan(
@@ -774,7 +847,8 @@ class AnalysisWorkspace(QWidget):
             and self._cscan_source_group_idx is not None
             and self._scan_idx < self._cscan_source_group_idx.shape[0]
         ):
-            sec_i = int(np.clip(self._beam_idx, 0, self._cscan_source_group_idx.shape[1] - 1))
+            raw_sec_i = self._cscan_sec_idx if (self._cscan is not None and self._cscan.is_corrected) else self._beam_idx
+            sec_i = int(np.clip(raw_sec_i, 0, self._cscan_source_group_idx.shape[1] - 1))
             dom_idx = int(self._cscan_source_group_idx[self._scan_idx, sec_i])
             if 0 <= dom_idx < len(self._dual_groups):
                 active_group = self._dual_groups[dom_idx]
@@ -885,7 +959,25 @@ class AnalysisWorkspace(QWidget):
 
         sec_val = 0.0
         if self._cscan is not None and self._cscan.secondary_coords.size:
-            if self._cscan.sec_to_v_idx is not None:
+            if self._cscan.is_corrected:
+                if self._corrected_v_cursor_mm is not None:
+                    sec_val = self._corrected_v_cursor_mm
+                elif beam is not None and ro.has_data:
+                    sec_val = beam.v_offset * 1000.0 + skew_sign_for_angle(beam.skew_angle) * ro.sa1_mm
+                elif beam is not None:
+                    t_mid = max(0.0, ga_start_s + 0.5 * ga_len_s)
+                    sec_val = (
+                        beam.v_offset * 1000.0
+                        + skew_sign_for_angle(beam.skew_angle)
+                        * 0.5
+                        * vel
+                        * t_mid
+                        * 1000.0
+                        * float(np.sin(np.deg2rad(beam.refracted_angle)))
+                    )
+                else:
+                    sec_val = float(np.mean(self._cscan.secondary_coords))
+            elif self._cscan.sec_to_v_idx is not None:
                 if self._cscan.sec_to_beam_idx is not None:
                     matches = np.nonzero(
                         (self._cscan.sec_to_v_idx == self._v_idx)
@@ -927,7 +1019,25 @@ class AnalysisWorkspace(QWidget):
         old_beam = self._beam_idx
         old_v = self._v_idx
         self._scan_idx = scan_idx
-        if self._cscan is not None and self._cscan.sec_to_v_idx is not None and sec_idx < self._cscan.sec_to_v_idx.size:
+        self._cscan_sec_idx = sec_idx
+        if self._cscan is not None and self._cscan.is_corrected:
+            if sec_idx < self._cscan.secondary_coords.size:
+                self._corrected_v_cursor_mm = float(self._cscan.secondary_coords[sec_idx])
+            if (
+                self._cscan.dominant_beam_idx is not None
+                and scan_idx < self._cscan.dominant_beam_idx.shape[0]
+                and sec_idx < self._cscan.dominant_beam_idx.shape[1]
+            ):
+                b_win = int(self._cscan.dominant_beam_idx[scan_idx, sec_idx])
+                if b_win >= 0:
+                    self._beam_idx = b_win
+                elif (
+                    self._cscan.fallback_beam_idx is not None
+                    and sec_idx < self._cscan.fallback_beam_idx.size
+                    and int(self._cscan.fallback_beam_idx[sec_idx]) >= 0
+                ):
+                    self._beam_idx = int(self._cscan.fallback_beam_idx[sec_idx])
+        elif self._cscan is not None and self._cscan.sec_to_v_idx is not None and sec_idx < self._cscan.sec_to_v_idx.size:
             self._v_idx = int(self._cscan.sec_to_v_idx[sec_idx])
             if self._cscan.sec_to_beam_idx is not None and sec_idx < self._cscan.sec_to_beam_idx.size:
                 self._beam_idx = int(self._cscan.sec_to_beam_idx[sec_idx])
@@ -942,11 +1052,13 @@ class AnalysisWorkspace(QWidget):
 
     def _on_scan_selected(self, scan_idx: int) -> None:
         self._scan_idx = scan_idx
+        self._corrected_v_cursor_mm = None
         self._refresh_slice_views(reset_range=False)
 
     def _on_beam_selected(self, beam_idx: int) -> None:
         if beam_idx != self._beam_idx:
             self._beam_idx = beam_idx
+            self._corrected_v_cursor_mm = None
             if not self._merged_bscan:
                 self._refresh_bscan(reset_range=False)
             self._refresh_slice_views(reset_range=False)
