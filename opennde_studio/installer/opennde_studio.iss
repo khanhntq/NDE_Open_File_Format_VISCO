@@ -2,7 +2,7 @@
 ; Requires running PyInstaller first so dist\OpenNDE_Studio\ exists.
 
 #define MyAppName "OpenNDE Studio"
-#define MyAppVersion "1.1.1"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "Vietnam Inspection Solutions Co., Ltd. (VISCO)"
 #define MyAppURL "https://visco.com.vn"
 #define MyAppSupportURL "https://visco.com.vn/contact/"
