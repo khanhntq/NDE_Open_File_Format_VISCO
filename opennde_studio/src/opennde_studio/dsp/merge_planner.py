@@ -593,7 +593,7 @@ def auto_align_consecutive_segments(
     for reader, cfg in zip(readers, configs):
         doc = reader.document
         grp = doc.groups[min(group_index, len(doc.groups) - 1)]
-        gate = grp.gates[0] if grp.gates else None
+        gate = grp.primary_gate
         cs = compute_cscan_chunked(reader, grp, gate=gate)
         amp = np.nan_to_num(cs.peak_amp_pct, nan=0.0)
         if cfg.reverse_scan:

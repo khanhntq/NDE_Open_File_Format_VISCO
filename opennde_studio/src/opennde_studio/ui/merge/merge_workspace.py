@@ -392,7 +392,7 @@ class MergeWorkspace(QWidget):
                 reader = NdeFileReader(p)
                 doc = reader.open()
                 grp = doc.groups[0]
-                gate = grp.gates[0] if grp.gates else None
+                gate = grp.primary_gate
                 cs = compute_cscan_chunked(reader, grp, gate=gate)
             except Exception as exc:
                 QMessageBox.critical(self, "Lỗi mở file .nde", f"Không thể đọc '{p.name}':\n{exc}")
