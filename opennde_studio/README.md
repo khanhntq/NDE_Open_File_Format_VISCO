@@ -1,21 +1,26 @@
-# OpenNDE Studio (Windows)
+# OpenNDE Studio (Windows) — Phát triển bởi VISCO
 
-**OpenNDE Studio** là phần mềm phân tích dữ liệu kiểm tra không phá hủy (NDT) và **nối nhiều file dữ liệu quét mối hàn (`.nde`)** cho Windows 10/11 (64-bit), tuân thủ chuẩn mở **Evident NDE Open File Format v4.4.0** với giao diện trực quan theo phong cách **Evident OmniPC 6**.
+> **Thông báo nguồn gốc & Bản quyền:**
+> **OpenNDE Studio** là phần mềm nguồn mở độc lập do **Công ty TNHH Giải pháp Kiểm định Việt Nam (VISCO)** ([visco.com.vn](https://visco.com.vn)) phát triển trong bản **fork** từ kho mã nguồn chính thức [**Evident-Industrial/NDE_Open_File_Format**](https://github.com/Evident-Industrial/NDE_Open_File_Format) (`Copyright (c) 2025 Evident`, **MIT License**).
+>
+> OpenNDE Studio sử dụng công khai bộ đặc tả và JSON Schema v4.4.0 theo giấy phép MIT, **không phải phần mềm chính thức của Evident**. Các nhãn hiệu `Evident®`, `OmniScan™`, `OmniPC™`, `WeldSight™`, `MXU™` thuộc sở hữu của Evident Corporation.
+
+**OpenNDE Studio** là phần mềm phân tích dữ liệu kiểm tra không phá hủy (NDT) và **gộp/nối nhiều file dữ liệu quét mối hàn (`.nde`)** cho Windows 10/11 (64-bit), tuân thủ chuẩn mở **NDE Open File Format v4.4.0** với giao diện trực quan lấy cảm hứng từ phong cách phân tích siêu âm công nghiệp hiện đại.
 
 ## Tính năng chính (v1.1.0)
 
-- **Thanh tra thông số chuẩn Evident NDE (`v3.0` – `v4.4.0`)**: Đọc trực tiếp `/Properties`, `/Public/Setup` (và tự động nhận diện file `3.x` cũ `/Domain/Setup`), quy đổi sang đơn vị thực hành NDT (`mm`, `°`, `MHz`, `m/s`, `dB`, `%`) kèm tab xem JSON gốc và kiểm định Schema `4.4.0`.
-- **4 Khung nhìn Siêu âm Đồng bộ chuẩn OmniPC (`A-B-C-S`)**:
+- **Thanh tra thông số chuẩn NDE Open File Format (`v3.0` – `v4.4.0`)**: Đọc trực tiếp `/Properties`, `/Public/Setup` (và tự động nhận diện file `3.x` cũ `/Domain/Setup`), quy đổi sang đơn vị thực hành NDT (`mm`, `°`, `MHz`, `m/s`, `dB`, `%`) kèm tab xem JSON gốc và kiểm định Schema `4.4.0`.
+- **4 Khung nhìn Siêu âm Đồng bộ (`A-B-C-S`)**:
   - **A-Scan**: Dạng sóng thời gian thực kèm cổng `Gate A` / `Gate B` có thể chỉnh trực tiếp trên thanh Ribbon.
   - **S-Scan (Single & Dual-Sided `90° + 270°`)**: Tái tạo quạt tia siêu âm song tuyến tính tốc độ cao (`< 2 ms/frame`) kèm **lớp phủ biên dạng vát mép mối hàn (`V`/`U`)**, đường chân tia phản xạ (`1T`, `2T`), và chế độ xem **đồng thời 2 phía đối xứng (`90° + 270°`)** ngay trên cùng mặt cắt mối hàn.
-  - **B-Scan**: Hỗ trợ chuyển đổi giữa tia đơn và **Merged B-Scan** (gộp cực đại mọi tia giống OmniScan X4 / OmniPC 6).
+  - **B-Scan**: Hỗ trợ chuyển đổi giữa tia đơn và **Merged B-Scan** (gộp cực đại mọi tia).
   - **C-Scan**: Bản đồ biên độ đỉnh hoặc thời gian bay (TOF) theo Gate A với con trỏ chữ thập đồng bộ toàn màn hình.
   - **Dải đo dọc bên phải**: Hiển thị `SCAN`, `A%`, `DA1`, `PA1`, `SA1`, `ANGLE`, `DATA STATUS` (`VALID` / `NO DATA` / `SATURATED`).
 - **Gộp & Nối File Mối Hàn (`Weld File Merge Workspace`)**:
   - **Mặc định cùng điểm bắt đầu (`Scan Offset = 0.0 mm`)** cho bài toán quét mối hàn hai phía đối xứng (**Dual-Sided `90°` & `270°`**) hoặc gộp báo cáo hợp nhất nhiều file vào cùng 1 file `.nde`.
   - **Chỉnh trực tiếp `Skew (°)` và `Scan Offset (mm)` cho từng file** ngay trên bảng: đổi `Skew 90° ↔ 270°` tự động đảo dấu `vCoordinateOffset` qua tâm mối hàn; chỉnh `Scan Offset (mm)` (hoặc bấm `Chain End-to-End` / `Auto-Align`) để nối tiếp nhiều lần quét dọc chiều dài mối hàn.
   - Hỗ trợ 3 chiến lược gộp (`Auto: Dual-Sided by Skew`, `Separate Groups`, `Stitch Single Group`), **Đảo chiều trục quét (`Reverse Scan Axis`)**, 3 chế độ Overlap (`Cut Point`, `Valid Data Priority`, `Max Peak`), và điền khoảng trống chuẩn `hasData = 0`.
-  - Ghi HDF5 theo từng khối (**Chunked Hyperslab Streaming**, tiêu thụ `< 256 MB` RAM) và **xác thực 100% qua JSON Schema Evident NDE `4.4.0`** trước khi xuất, kèm tùy chọn **Preserve `/Private` Group (OmniPC Mode)**.
+  - Ghi HDF5 theo từng khối (**Chunked Hyperslab Streaming**, tiêu thụ `< 256 MB` RAM) và **xác thực 100% qua JSON Schema NDE `4.4.0`** trước khi xuất, kèm tùy chọn **Preserve `/Private` Group**.
 
 ## Chạy từ mã nguồn trên Windows (Python 3.12)
 
@@ -39,6 +44,20 @@ pytest -v
 ```powershell
 cd opennde_studio
 pyinstaller --clean --noconfirm build_windows.spec
-# Tạo bộ cài đặt OpenNDE_Studio_Setup_v1.0.0_x64.exe bằng Inno Setup:
+# Tạo bộ cài đặt OpenNDE_Studio_Setup_v1.1.0_x64.exe bằng Inno Setup:
 iscc installer\opennde_studio.iss
 ```
+
+## Giới thiệu về VISCO ([visco.com.vn](https://visco.com.vn))
+
+**OpenNDE Studio** được phát triển và duy trì bởi **Công ty TNHH Giải pháp Kiểm định Việt Nam (VISCO)** (*Vietnam Inspection Solutions Co., Ltd.*) — thành lập năm 2000, đơn vị tiên phong tại Việt Nam chuyên cung cấp công nghệ, thiết bị, đào tạo và dịch vụ hiệu chuẩn **ISO/IEC 17025 (VILAS-431)** trong lĩnh vực Kiểm tra không phá hủy (NDT), RVI và phân tích vật liệu (XRF/XRD).
+
+- **Website**: [https://visco.com.vn](https://visco.com.vn)
+- **Email**: `info@visco.com.vn`
+- **Địa chỉ**: Số 60 phố Võng Thị, quận Tây Hồ, TP. Hà Nội, Việt Nam
+
+## Bản quyền & Tuân thủ Giấy phép Phân phối
+
+- **Giấy phép phần mềm**: **MIT License** — xem [LICENSE](LICENSE) (bảo toàn đầy đủ `Copyright (c) 2025 Evident` và `Copyright (c) 2026 VISCO`).
+- **Tuyên bố nguồn gốc & Nhãn hiệu**: Xem [NOTICE](NOTICE).
+- **Giấy phép thư viện bên thứ ba** (bao gồm tuân thủ **GNU LGPL v3** cho `PySide6 / Qt 6` đóng gói dạng thư viện động `onedir`, cùng các thư viện `h5py/HDF5`, `PyQtGraph`, `NumPy`, `SciPy`, `fastjsonschema`, `Pillow`): Xem [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

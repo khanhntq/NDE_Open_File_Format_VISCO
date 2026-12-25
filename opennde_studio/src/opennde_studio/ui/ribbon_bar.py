@@ -57,6 +57,7 @@ class OmniPcRibbon(QWidget):
     weld_overlay_toggled = Signal(bool)
     cscan_mode_changed = Signal(str)  # "peak" | "tof"
     inspector_toggled = Signal(bool)
+    about_requested = Signal()
     gate_a_changed = Signal(float, float, float)  # start_us, length_us, threshold_pct
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -98,6 +99,12 @@ class OmniPcRibbon(QWidget):
         self.inspector_btn.setChecked(True)
         self.inspector_btn.toggled.connect(self.inspector_toggled.emit)
         nav_lay.addWidget(self.inspector_btn)
+
+        self.about_btn = QPushButton("About / VISCO")
+        self.about_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.about_btn.setToolTip("Thông tin VISCO (visco.com.vn), bản quyền MIT gốc từ Evident & giấy phép mã nguồn mở")
+        self.about_btn.clicked.connect(self.about_requested.emit)
+        nav_lay.addWidget(self.about_btn)
 
         self.badge_label = QLabel("No File Loaded")
         self.badge_label.setProperty("class", "BadgeWarn")
@@ -275,8 +282,8 @@ class OmniPcRibbon(QWidget):
         lay.setSpacing(10)
 
         info = QLabel(
-            "Weld File Merge Workspace — Nối nhiều đoạn quét mối hàn (Offset, Đảo chiều, Chồng lấn, Khoảng trống) "
-            "và chuẩn hóa đầu ra sang Evident NDE v4.4.0."
+            "Weld File Merge Workspace — Gộp nhiều file quét 2 phía (Skew 90°/270°) hoặc nối tiếp (Scan Offset, Đảo chiều) "
+            "và xuất chuẩn mở NDE Open File Format v4.4.0."
         )
         info.setStyleSheet("color: #A8C9ED; font-weight: 600;")
         lay.addWidget(info)

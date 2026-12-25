@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication
 from opennde_studio.dsp.merge_planner import MergeMode, MergeSegmentConfig
 from opennde_studio.io.chunked_merger import Hdf5ChunkedMerger, MergeExportOptions
 from opennde_studio.io.sample_generator import generate_dual_sided_weld_demo
+from opennde_studio.ui.about_dialog import AboutDialog
 from opennde_studio.ui.main_window import OpenNdeMainWindow
 
 
@@ -22,6 +23,27 @@ def _get_app() -> QApplication:
     if app is None:
         app = QApplication([])
     return app  # type: ignore[return-value]
+
+
+def test_about_dialog_contains_fork_license_and_visco_info() -> None:
+    app = _get_app()
+    dlg = AboutDialog()
+    dlg.show()
+    app.processEvents()
+
+    assert "VISCO" in dlg.windowTitle()
+    assert "Copyright (c) 2025 Evident" in dlg.license_text
+    assert "MIT License" in dlg.license_text
+    assert "VISCO" in dlg.license_text
+    assert "visco.com.vn" in dlg.license_text
+    assert "Evident-Industrial/NDE_Open_File_Format" in dlg.notice_text
+    assert "NOT an official Evident software product" in dlg.notice_text
+    assert "LGPL" in dlg.third_party_text
+    assert "PySide6" in dlg.third_party_text
+    assert dlg.tabs.count() == 3
+
+    dlg.close()
+    app.processEvents()
 
 
 def test_main_window_analysis_and_dual_sided_merge_ui_workflow(tmp_path: Path) -> None:
@@ -34,6 +56,7 @@ def test_main_window_analysis_and_dual_sided_merge_ui_workflow(tmp_path: Path) -
     app.processEvents()
     assert win.inspector.tree.topLevelItemCount() >= 5
     assert "NDE 4.4.0 Valid" in win.ribbon.badge_label.text()
+    assert "VISCO" in win.windowTitle()
 
     # 2. Switch layouts & groups (PA1 -> TOFD-1 -> PA1)
     for preset in ("A-C-S", "B-S-A", "C-Scan", "A-B-C-S"):

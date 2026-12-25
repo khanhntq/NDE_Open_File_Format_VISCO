@@ -318,7 +318,7 @@ class MergeWorkspace(QWidget):
         gap_lbl.setStyleSheet("color: #A5BED9; border: none;")
         form.addRow("Gap Fill:", gap_lbl)
 
-        target_lbl = QLabel("Evident NDE v4.4.0 (Validated)")
+        target_lbl = QLabel("NDE Open File Format v4.4.0 (Validated)")
         target_lbl.setStyleSheet("color: #34D399; font-weight: 700; border: none;")
         form.addRow("Target:", target_lbl)
         side_lay.addLayout(form)
@@ -327,11 +327,11 @@ class MergeWorkspace(QWidget):
         self.chk_gain_comp.setChecked(False)
         side_lay.addWidget(self.chk_gain_comp)
 
-        self.chk_preserve_private = QCheckBox("Preserve /Private Group (OmniPC Mode)")
+        self.chk_preserve_private = QCheckBox("Preserve /Private Group (Optional Pass-Through)")
         self.chk_preserve_private.setChecked(True)
         self.chk_preserve_private.setToolTip(
-            "Sao chép nguyên vẹn nhóm /Private từ file gốc đầu tiên sang file sau khi nối "
-            "để phục vụ thử nghiệm tương thích với OmniPC. Bỏ chọn để xuất file chuẩn mở NDE 4.4.0 thuần túy."
+            "Sao chép nguyên trạng nhóm /Private có sẵn từ file gốc đầu tiên sang file đầu ra "
+            "(không giải mã dữ liệu độc quyền). Bỏ chọn để xuất file chuẩn mở NDE 4.4.0 thuần túy (/Properties + /Public)."
         )
         side_lay.addWidget(self.chk_preserve_private)
 
@@ -509,7 +509,7 @@ class MergeWorkspace(QWidget):
             self,
             "Chọn các file .nde để gộp",
             "",
-            "Evident NDE Files (*.nde *.h5);;All Files (*)",
+            "NDE Open File Format (*.nde *.h5);;All Files (*)",
         )
         if files:
             self.add_files([Path(f) for f in files])
@@ -1054,9 +1054,9 @@ class MergeWorkspace(QWidget):
         default_name = f"Merged_{mode_tag}_{self._plan.total_length_mm:.0f}mm_NDE44.nde"
         out_str, _ = QFileDialog.getSaveFileName(
             self,
-            "Lưu file mối hàn sau khi gộp (Chuẩn Evident NDE v4.4.0)",
+            "Lưu file mối hàn sau khi gộp (Chuẩn mở NDE Open File Format v4.4.0)",
             default_name,
-            "Evident NDE Files (*.nde)",
+            "NDE Open File Format (*.nde)",
         )
         if not out_str:
             return
@@ -1094,18 +1094,18 @@ class MergeWorkspace(QWidget):
         self.btn_export.setEnabled(True)
         self.progress_bar.setValue(100)
         self.progress_status.setText(
-            f"Xuất thành công trong {res.elapsed_seconds:.2f}s — Chuẩn Evident NDE v4.4.0 Valid!"
+            f"Xuất thành công trong {res.elapsed_seconds:.2f}s — Chuẩn mở NDE v4.4.0 Valid!"
         )
-        self.status_message.emit(f"Đã xuất file gộp chuẩn NDE v4.4.0: {res.output_path}")
+        self.status_message.emit(f"Đã xuất file gộp chuẩn mở NDE v4.4.0: {res.output_path}")
 
         priv_str = (
-            "Đã bảo toàn nhóm /Private gốc (OmniPC Mode)"
+            "Đã sao chép nguyên trạng nhóm /Private gốc (Pass-Through)"
             if res.preserved_private
             else "Chuẩn mở /Properties + /Public thuần túy"
         )
         reply = QMessageBox.information(
             self,
-            "Gộp File Thành Công — Evident NDE v4.4.0",
+            "Gộp File Thành Công — NDE Open File Format v4.4.0",
             f"Đã xuất file mối hàn hợp nhất thành công!\n\n"
             f"• Đường dẫn: {res.output_path}\n"
             f"• Chiều dài mối hàn: {res.plan.total_length_mm:.1f} mm ({res.plan.merged_quantity} bước quét)\n"

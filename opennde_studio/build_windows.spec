@@ -1,5 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller specification for packaging OpenNDE Studio on Windows 10/11 (64-bit).
+"""PyInstaller specification for packaging OpenNDE Studio by VISCO on Windows 10/11 (64-bit).
+
+Note on GNU LGPL v3 compliance (PySide6 / Qt 6):
+Packaged in one-directory (COLLECT) mode so Qt 6 / PySide6 shared libraries remain separate
+dynamically loaded binaries alongside LICENSE, NOTICE, and THIRD_PARTY_LICENSES.md.
 
 Build on Windows:
     cd opennde_studio
@@ -19,6 +23,12 @@ a = Analysis(
     datas=[
         (str(SRC / "resources" / "schemas" / "*.json"), "opennde_studio/resources/schemas"),
         (str(SRC / "resources" / "themes" / "*.qss"), "opennde_studio/resources/themes"),
+        (str(ROOT / "LICENSE"), "."),
+        (str(ROOT / "NOTICE"), "."),
+        (str(ROOT / "THIRD_PARTY_LICENSES.md"), "."),
+        (str(ROOT / "LICENSE"), "opennde_studio/resources/legal"),
+        (str(ROOT / "NOTICE"), "opennde_studio/resources/legal"),
+        (str(ROOT / "THIRD_PARTY_LICENSES.md"), "opennde_studio/resources/legal"),
     ],
     hiddenimports=[
         "h5py.defs",
