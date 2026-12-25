@@ -167,7 +167,18 @@ jobs:
         working-directory: opennde_studio
         env:
           APP_VER: ${{ steps.version.outputs.app_version }}
-        run: iscc /DMyAppVersion=%APP_VER% installer\opennde_studio.iss
+        shell: pwsh
+        run: |
+          iscc "/DMyAppVersion=$env:APP_VER" installer\opennde_studio.iss
+          $setupExe = "dist_installer\OpenNDE_Studio_Setup_v$($env:APP_VER)_x64.exe"
+          $vi = (Get-Item $setupExe).VersionInfo
+          Write-Host "Installer ProductName   : $($vi.ProductName)"
+          Write-Host "Installer CompanyName   : $($vi.CompanyName)"
+          Write-Host "Installer FileVersion   : $($vi.FileVersion)"
+          Write-Host "Installer ProductVersion: $($vi.ProductVersion)"
+          if ($vi.ProductName -ne "OpenNDE Studio") {
+            throw "Unexpected Installer PE ProductName: $($vi.ProductName)"
+          }
 
       - name: Sign Windows installer (SSL.com eSigner Cloud HSM)
         if: vars.SIGNING_PROVIDER == 'esigner'
