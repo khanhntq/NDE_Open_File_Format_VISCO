@@ -55,6 +55,12 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "lbl.palette": {"vi": "Bảng màu:", "en": "Palette:"},
     "btn.merged_bscan_on": {"vi": "Merged B-Scan: BẬT", "en": "Merged B-Scan: ON"},
     "btn.merged_bscan_off": {"vi": "Merged B-Scan: TẮT", "en": "Merged B-Scan: OFF"},
+    "btn.corrected_cscan_on": {"vi": "Corrected C-Scan: BẬT", "en": "Corrected C-Scan: ON"},
+    "btn.corrected_cscan_off": {"vi": "Corrected C-Scan: TẮT", "en": "Corrected C-Scan: OFF"},
+    "tooltip.corrected_cscan": {
+        "vi": "Chuyển đổi giữa Uncorrected C-Scan (theo góc tia / VPA) và Corrected C-Scan (chiếu đúng vị trí khoảng cách theo trục Index V so với tâm mối hàn)",
+        "en": "Switch between Uncorrected C-Scan (by beam angle / VPA) and Volume-Corrected C-Scan (projected onto true Index Axis V distance relative to weld centerline)",
+    },
     "btn.weld_overlay_on": {"vi": "Lớp phủ Mối hàn: BẬT", "en": "Weld Bevel Overlay: ON"},
     "btn.weld_overlay_off": {"vi": "Lớp phủ Mối hàn: TẮT", "en": "Weld Bevel Overlay: OFF"},
     "btn.video_smooth_on": {"vi": "Video Smooth: BẬT", "en": "Video Smooth: ON"},
@@ -140,6 +146,10 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "axis.index_v_weld": {
         "vi": "Tọa độ V — Tâm mối hàn = 0 (mm)",
         "en": "Index V — Weld Center = 0 (mm)",
+    },
+    "axis.index_v_cscan": {
+        "vi": "Trục Index V (mm) [Tâm=0]",
+        "en": "Index Axis V (mm) [WC=0]",
     },
     "axis.beam_angle": {"vi": "Góc tia (°)", "en": "Beam Angle (°)"},
     "axis.index_v_mm": {"vi": "Trục chỉ số V (mm)", "en": "Index V (mm)"},

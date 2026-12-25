@@ -99,6 +99,7 @@ class OpenNdeMainWindow(QMainWindow):
         self.ribbon.palette_changed.connect(self._on_palette_changed)
         self.ribbon.video_smooth_toggled.connect(self._on_video_smooth_toggled)
         self.ribbon.merged_bscan_toggled.connect(self.analysis_workspace.set_merged_bscan)
+        self.ribbon.corrected_cscan_toggled.connect(self.analysis_workspace.set_corrected_cscan)
         self.ribbon.weld_overlay_toggled.connect(self.analysis_workspace.set_weld_overlay_visible)
         self.ribbon.cscan_mode_changed.connect(self.analysis_workspace.set_cscan_mode)
         self.ribbon.inspector_toggled.connect(self.inspector.setVisible)

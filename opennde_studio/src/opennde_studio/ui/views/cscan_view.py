@@ -10,11 +10,13 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from opennde_studio.dsp.colormaps import get_lut, is_light_palette
 from opennde_studio.dsp.gates import CScanResult
 from opennde_studio.dsp.smoothing import anisotropic_diffusion_peak_preserving
+from opennde_studio.dsp.weld_overlay import WeldOverlayGeometry
 from opennde_studio.i18n import i18n, tr
 
 _AXIS_KIND_TO_I18N: dict[str, str] = {
     "angle": "axis.beam_angle",
     "v_mm": "axis.index_v_mm",
+    "corrected_v_mm": "axis.index_v_cscan",
     "u_mm": "axis.offset_u_mm",
     "beam_index": "axis.beam_num",
     "channel": "axis.channel",
@@ -22,7 +24,7 @@ _AXIS_KIND_TO_I18N: dict[str, str] = {
 
 
 class CScanView(QWidget):
-    """Top-view C-Scan weld amplitude/TOF map with peak-preserving Anisotropic Diffusion & linked crosshairs."""
+    """Top-view C-Scan weld amplitude/TOF map with Uncorrected/Corrected toggle, Video Smooth & linked crosshairs."""
 
     cursor_selected = Signal(int, int)  # (scan_idx, secondary_idx)
 
@@ -34,6 +36,9 @@ class CScanView(QWidget):
         self._mode = "peak"  # "peak" | "tof"
         self._palette_name = "OmniScan Classic (White BG)"
         self._video_smooth = True
+        self._weld_overlay: WeldOverlayGeometry | None = None
+        self._weld_overlay_visible = True
+        self._weld_lines: list[pg.InfiniteLine] = []
         self._full_bounds: tuple[float, float, float, float] | None = None
         self._build_ui()
         i18n.language_changed.connect(self.retranslate_ui)
@@ -120,6 +125,75 @@ class CScanView(QWidget):
             self.v_line.setPen(pg.mkPen("#39D0FF", width=1.6))
             self.h_line.setPen(pg.mkPen("#39D0FF", width=1.4))
         self.img_item.setLookupTable(get_lut(palette_name))
+        self._rebuild_weld_lines()
+
+    def set_weld_overlay(self, overlay: WeldOverlayGeometry | None) -> None:
+        self._weld_overlay = overlay
+        self._rebuild_weld_lines()
+
+    def set_weld_overlay_visible(self, visible: bool) -> None:
+        self._weld_overlay_visible = bool(visible)
+        self._rebuild_weld_lines()
+
+    def _rebuild_weld_lines(self) -> None:
+        for line in self._weld_lines:
+            self.plot.removeItem(line)
+        self._weld_lines.clear()
+
+        if (
+            not self._weld_overlay_visible
+            or self._cscan is None
+            or not self._cscan.is_corrected
+        ):
+            return
+
+        light = is_light_palette(self._palette_name)
+        center_color = "#334155" if light else "#94A3B8"
+        crown_color = "#111827" if light else "#E2E8F0"
+        haz_color = "#B45309" if light else "#F59E0B"
+
+        center_v = self._weld_overlay.weld_center_v_mm if self._weld_overlay is not None else 0.0
+        cl = pg.InfiniteLine(
+            pos=center_v,
+            angle=0,
+            movable=False,
+            pen=pg.mkPen(center_color, width=1.1, style=Qt.PenStyle.DashDotLine),
+        )
+        cl.setZValue(5)
+        self.plot.addItem(cl)
+        self._weld_lines.append(cl)
+
+        if self._weld_overlay is None:
+            return
+
+        # Draw Weld Crown / Bevel outer edges & HAZ boundaries projected onto top-down Index Axis V
+        if self._weld_overlay.bevel_polylines_leg1:
+            all_v = np.concatenate([pts[0] for pts in self._weld_overlay.bevel_polylines_leg1 if pts[0].size])
+            if all_v.size:
+                for edge_v in (float(all_v.min()), float(all_v.max())):
+                    el = pg.InfiniteLine(
+                        pos=edge_v,
+                        angle=0,
+                        movable=False,
+                        pen=pg.mkPen(crown_color, width=1.0, style=Qt.PenStyle.DashLine),
+                    )
+                    el.setZValue(5)
+                    self.plot.addItem(el)
+                    self._weld_lines.append(el)
+
+        if self._weld_overlay.haz_polylines:
+            haz_v = np.concatenate([pts[0] for pts in self._weld_overlay.haz_polylines if pts[0].size])
+            if haz_v.size:
+                for edge_v in (float(haz_v.min()), float(haz_v.max())):
+                    hl = pg.InfiniteLine(
+                        pos=edge_v,
+                        angle=0,
+                        movable=False,
+                        pen=pg.mkPen(haz_color, width=0.9, style=Qt.PenStyle.DotLine),
+                    )
+                    hl.setZValue(4)
+                    self.plot.addItem(hl)
+                    self._weld_lines.append(hl)
 
     def retranslate_ui(self, _lang: str = "") -> None:
         self._apply_theme(self._palette_name)
@@ -132,10 +206,11 @@ class CScanView(QWidget):
         if self._cscan is None:
             return
         cs = self._cscan
-        dropouts = int(np.sum(~cs.has_data_mask[:, 0])) if cs.has_data_mask.size else 0
+        dropouts = int(np.sum(~np.any(cs.has_data_mask, axis=1))) if cs.has_data_mask.size else 0
+        corr_tag = " [Corrected]" if cs.is_corrected else ""
         smooth_tag = tr("view.smooth_tag") if self._video_smooth else ""
-        self.title_label.setText(f"C-SCAN  ({self._group_name} — {self._gate_desc}){smooth_tag}")
-        span_mm = float(cs.scan_coords_mm[-1] - cs.scan_coords_mm[0]) if cs.scan_coords_mm.size > 1 else 0.0
+        self.title_label.setText(f"C-SCAN ({self._group_name} — {self._gate_desc}){corr_tag}{smooth_tag}")
+        span_mm = abs(float(cs.scan_coords_mm[-1] - cs.scan_coords_mm[0])) if cs.scan_coords_mm.size > 1 else 0.0
         self.info_label.setText(tr("view.cscan_info", length=span_mm, dropouts=dropouts))
 
     def set_palette(self, palette_name: str) -> None:
