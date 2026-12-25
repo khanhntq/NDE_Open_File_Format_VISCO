@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "opennde-studio"
+version = "1.0.0"
+description = "OpenNDE Studio — Windows NDT Data Inspection & Multi-Pass Weld File Merge Suite (Evident NDE v4.4.0)"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+authors = [
+  { name = "OpenNDE Studio Contributors" }
+]
+dependencies = [
+  "PySide6>=6.7.0",
+  "pyqtgraph>=0.13.7",
+  "h5py>=3.11.0",
+  "numpy>=1.26.0",
+  "scipy>=1.13.0",
+  "fastjsonschema>=2.20.0",
+  "Pillow>=10.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0.0",
+  "pyinstaller>=6.6.0",
+]
+
+[project.gui-scripts]
+opennde-studio = "opennde_studio.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+opennde_studio = [
+  "resources/schemas/*.json",
+  "resources/themes/*.qss",
+  "resources/icons/*",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

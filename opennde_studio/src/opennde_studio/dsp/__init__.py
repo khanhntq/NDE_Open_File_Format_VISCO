@@ -1,0 +1,33 @@
+"""DSP subpackage for scaling, colormaps, gates/C-Scan, S-Scan reconstruction, and weld overlay."""
+
+from .colormaps import PALETTE_REGISTRY, get_lut, get_pg_colormap
+from .gates import CScanResult, compute_bscan_scaled, compute_cscan_chunked
+from .scaling import (
+    OmniPcReadout,
+    apply_gain_offset_raw,
+    compute_gate_readout,
+    decode_status_flags,
+    fold_depth,
+    scale_values,
+)
+from .sscan_reconstruct import SScanImage, SScanReconstructor
+from .weld_overlay import WeldOverlayGeometry, compute_weld_overlay
+
+__all__ = [
+    "CScanResult",
+    "OmniPcReadout",
+    "PALETTE_REGISTRY",
+    "SScanImage",
+    "SScanReconstructor",
+    "WeldOverlayGeometry",
+    "apply_gain_offset_raw",
+    "compute_bscan_scaled",
+    "compute_cscan_chunked",
+    "compute_gate_readout",
+    "compute_weld_overlay",
+    "decode_status_flags",
+    "fold_depth",
+    "get_lut",
+    "get_pg_colormap",
+    "scale_values",
+]
