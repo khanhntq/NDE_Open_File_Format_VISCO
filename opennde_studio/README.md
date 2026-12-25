@@ -7,11 +7,14 @@
 
 **OpenNDE Studio** là phần mềm phân tích dữ liệu kiểm tra không phá hủy (NDT) và **gộp/nối nhiều file dữ liệu quét mối hàn (`.nde`)** cho Windows 10/11 (64-bit), tuân thủ chuẩn mở **NDE Open File Format v4.4.0** với giao diện trực quan lấy cảm hứng từ phong cách phân tích siêu âm công nghiệp hiện đại.
 
-## Tính năng chính (v1.2.0)
+## Tính năng chính (v1.3.0)
 
+- **Song ngữ trực tiếp Tiếng Việt / English (`VI / EN`)**: Chuyển đổi tức thì toàn bộ giao diện (Ribbon, Thanh tra thông số, Cột chỉ số số học, 4 màn hình A/B/C/S, Không gian Gộp File, Thanh trạng thái và Hộp thoại Giới thiệu) mà không làm mất file đang mở hay trạng thái Zoom.
+- **Làm mịn bản đồ nhiệt Anisotropic Diffusion bảo toàn đỉnh (`Video Smooth`)**: Nút bật/tắt `Video Smooth` trong menu `Hiển thị` (`Display`) sử dụng thuật toán Perona–Malik 8 hướng trên **B-Scan, C-Scan và S-Scan** để làm mượt hình ảnh dễ quan sát, đồng thời **bảo toàn tuyệt đối các đỉnh biên độ cao nhất** và **giữ nguyên 100% dạng sóng A-Scan gốc**.
+- **Hỗ trợ trọn vẹn nhóm PAUT Linear & Sectorial + 4D Raster**: Tự động nhận diện nhóm Linear (góc khúc xạ không đổi) trên **C-Scan** (`Index V (mm)` / `Offset U (mm)` / `Beam #`), căn chỉnh **Merged B-Scan** về trục độ sâu thực **TrueDepth (mm)** kèm lọc khung mất tín hiệu (`AScanStatus`), và tái tạo **S-Scan Linear** song song chính xác theo từng tia.
 - **Thanh tra thông số chuẩn NDE Open File Format (`v3.0` – `v4.4.0`)**: Đọc trực tiếp `/Properties`, `/Public/Setup` và hỗ trợ toàn diện tệp **`v3.x` (`/Domain/Setup`, `group.paut`, `group.dataset`, `dataEncodings`, `dataSampling`)**, quy đổi sang đơn vị thực hành NDT (`mm`, `°`, `MHz`, `m/s`, `dB`, `%`) kèm tab xem JSON gốc và kiểm định Schema `4.4.0`.
 - **4 Khung nhìn Siêu âm Đồng bộ chuẩn OmniPC (`A-B-C-S`) & Liên kết Zoom 4 chiều**:
-  - Bố cục chuẩn OmniPC (**Trên-Trái**: `C-Scan`, **Dưới-Trái**: `B-Scan`, **Trên-Phải**: `S-Scan`, **Dưới-Phải**: `A-Scan` xoay dọc với trục **Y** = Độ sâu `mm` / Thời gian `µs` và trục **X** = Biên độ `%` lên tới `800% FSH`).
+  - Bố cục chuẩn OmniPC (**Trên-Trái**: `C-Scan`, **Dưới-Trái**: `B-Scan`, **Trên-Phải**: `S-Scan`, **Dưới-Phải**: `A-Scan` xoay dọc với trục **Y** = Độ sâu `mm` / Thời gian `µs`, trục **X** = Biên độ `%` lên tới `800% FSH`, kèm **nhãn biên độ đỉnh `%` hiển thị trực tiếp cạnh chấm đỏ**).
   - **Nền trắng chuẩn `OmniScan Classic (White BG)`** đồng bộ cho cả 4 khung `C/B/S/A-Scan`, chuyển mượt sang nền đen (`OmniScan Dark`, `TOFD Grayscale`, `Ironbow NDT`).
   - **Liên kết Zoom 4 chiều (`A-Scan ↔ B-Scan ↔ C-Scan ↔ S-Scan`)** kèm nút `Reset Zoom` trên thanh Ribbon.
   - **S-Scan (Single & Dual-Sided `90° + 270°`)**: Tái tạo quạt tia siêu âm song tuyến tính tốc độ cao (`< 2 ms/frame`) kèm **lớp phủ biên dạng vát mép mối hàn (`V`/`U`) cho tấm (`Plate`) & ống (`Pipe`)**, đường chân tia phản xạ (`1T`, `2T`), và chế độ xem **đồng thời 2 phía đối xứng (`90° + 270°`)**.
@@ -44,7 +47,7 @@ pytest -v
 ```powershell
 cd opennde_studio
 pyinstaller --clean --noconfirm build_windows.spec
-# Tạo bộ cài đặt OpenNDE_Studio_Setup_v1.2.0_x64.exe bằng Inno Setup:
+# Tạo bộ cài đặt OpenNDE_Studio_Setup_v1.3.0_x64.exe bằng Inno Setup:
 iscc installer\opennde_studio.iss
 ```
 
