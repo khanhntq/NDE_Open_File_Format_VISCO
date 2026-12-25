@@ -1,13 +1,13 @@
-"""OmniPC-style B-Scan (Side View) viewport supporting both Active-Beam and Merged B-Scan modes."""
+"""OmniPC-style B-Scan (Side View) viewport supporting OmniScan Classic white BG, Merged B-Scan & linked zoom."""
 
 from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QRectF, Signal
+from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from opennde_studio.dsp.colormaps import get_lut
+from opennde_studio.dsp.colormaps import get_lut, is_light_palette
 
 
 class BScanView(QWidget):
@@ -18,6 +18,9 @@ class BScanView(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._scan_coords_mm = np.array([0.0])
+        self._palette_name = "OmniScan Classic (White BG)"
+        self._is_bipolar = False
+        self._full_bounds: tuple[float, float, float, float] | None = None
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -39,42 +42,60 @@ class BScanView(QWidget):
         lay.addWidget(hdr)
 
         self.plot = pg.PlotWidget()
-        self.plot.setBackground("#000000")
         self.plot.showGrid(x=True, y=True, alpha=0.18)
         self.plot.invertY(True)
-        self.plot.setLabel("left", "Depth (mm)", color="#9CE67E")
-        self.plot.setLabel("bottom", "Scan Position (mm)", color="#B9A0F8")
+        self.plot.getAxis("left").setWidth(56)
         self.plot.getAxis("left").enableAutoSIPrefix(False)
         self.plot.getAxis("bottom").enableAutoSIPrefix(False)
-        self.plot.getAxis("left").setPen(pg.mkPen("#3DB85C"))
-        self.plot.getAxis("bottom").setPen(pg.mkPen("#8C6EE6"))
-        self.plot.getAxis("left").setTextPen("#A8E6B8")
-        self.plot.getAxis("bottom").setTextPen("#C9B8F8")
 
         self.img_item = pg.ImageItem()
-        self.img_item.setLookupTable(get_lut("OmniScan Dark"))
         self.plot.addItem(self.img_item)
 
         self.scan_cursor = pg.InfiniteLine(
             pos=0.0,
             angle=90,
             movable=True,
-            pen=pg.mkPen("#39D0FF", width=1.6),
-            hoverPen=pg.mkPen("#FFE033", width=2.2),
+            pen=pg.mkPen("#0055BB", width=1.6),
+            hoverPen=pg.mkPen("#D97706", width=2.2),
         )
         self.scan_cursor.sigPositionChanged.connect(self._on_cursor_dragged)
         self.plot.addItem(self.scan_cursor)
 
+        self.set_palette(self._palette_name, is_bipolar=False)
         self.plot.scene().sigMouseClicked.connect(self._on_mouse_clicked)
         lay.addWidget(self.plot)
 
+    def _apply_theme(self, light: bool) -> None:
+        if light:
+            self.plot.setBackground("#FFFFFF")
+            self.plot.setLabel("left", "Depth (mm)", color="#1B5E20")
+            self.plot.setLabel("bottom", "Scan Position (mm)", color="#4A148C")
+            self.plot.getAxis("left").setPen(pg.mkPen("#2E7D32"))
+            self.plot.getAxis("bottom").setPen(pg.mkPen("#5E35B1"))
+            self.plot.getAxis("left").setTextPen("#1E293B")
+            self.plot.getAxis("bottom").setTextPen("#1E293B")
+            self.scan_cursor.setPen(pg.mkPen("#0055BB", width=1.6))
+        else:
+            self.plot.setBackground("#000000")
+            self.plot.setLabel("left", "Depth (mm)", color="#9CE67E")
+            self.plot.setLabel("bottom", "Scan Position (mm)", color="#B9A0F8")
+            self.plot.getAxis("left").setPen(pg.mkPen("#3DB85C"))
+            self.plot.getAxis("bottom").setPen(pg.mkPen("#8C6EE6"))
+            self.plot.getAxis("left").setTextPen("#A8E6B8")
+            self.plot.getAxis("bottom").setTextPen("#C9B8F8")
+            self.scan_cursor.setPen(pg.mkPen("#39D0FF", width=1.6))
+
     def set_palette(self, palette_name: str, is_bipolar: bool = False) -> None:
+        self._palette_name = palette_name
+        self._is_bipolar = is_bipolar
         if is_bipolar:
+            self._apply_theme(light=False)
             self.img_item.setLookupTable(get_lut("TOFD Grayscale"))
             self.img_item.setLevels((-80.0, 80.0))
         else:
-            lut_name = "OmniScan Dark" if palette_name == "OmniScan Classic (White BG)" else palette_name
-            self.img_item.setLookupTable(get_lut(lut_name))
+            light = is_light_palette(palette_name)
+            self._apply_theme(light=light)
+            self.img_item.setLookupTable(get_lut(palette_name))
             self.img_item.setLevels((0.0, 100.0))
 
     def set_bscan_data(
@@ -87,7 +108,8 @@ class BScanView(QWidget):
         merged: bool,
         angle_deg: float,
         is_bipolar: bool = False,
-        palette_name: str = "OmniScan Dark",
+        palette_name: str = "OmniScan Classic (White BG)",
+        reset_range: bool = True,
     ) -> None:
         self._scan_coords_mm = scan_mm
         mode_txt = "Merged B-Scan (All Beams)" if merged else f"Single Beam {angle_deg:.1f}°"
@@ -101,6 +123,14 @@ class BScanView(QWidget):
         y0 = float(depth_mm[0])
         y1 = float(depth_mm[-1]) if depth_mm.size > 1 else y0 + 1.0
         self.img_item.setRect(QRectF(x0, y0, max(1e-3, x1 - x0), max(1e-3, y1 - y0)))
+        self._full_bounds = (x0, x1, y0, y1)
+        if reset_range:
+            self.reset_zoom()
+
+    def reset_zoom(self) -> None:
+        if self._full_bounds is None:
+            return
+        x0, x1, y0, y1 = self._full_bounds
         self.plot.setXRange(x0, x1, padding=0.01)
         self.plot.setYRange(y0, y1, padding=0.01)
 
@@ -119,6 +149,8 @@ class BScanView(QWidget):
         self._emit_index_for_x(float(self.scan_cursor.value()))
 
     def _on_mouse_clicked(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
         if not self.plot.sceneBoundingRect().contains(event.scenePos()):
             return
         pt = self.plot.plotItem.vb.mapSceneToView(event.scenePos())

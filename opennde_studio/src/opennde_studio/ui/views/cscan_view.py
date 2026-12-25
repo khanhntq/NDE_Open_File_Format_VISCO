@@ -1,13 +1,13 @@
-"""OmniPC-style C-Scan (Top View / Weld Map) viewport with synchronized crosshair cursor."""
+"""OmniPC-style C-Scan (Top View / Weld Map) viewport with synchronized crosshair cursor & linked zoom."""
 
 from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QRectF, Signal
+from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from opennde_studio.dsp.colormaps import get_lut
+from opennde_studio.dsp.colormaps import get_lut, is_light_palette
 from opennde_studio.dsp.gates import CScanResult
 
 
@@ -20,6 +20,8 @@ class CScanView(QWidget):
         super().__init__(parent)
         self._cscan: CScanResult | None = None
         self._mode = "peak"  # "peak" | "tof"
+        self._palette_name = "OmniScan Classic (White BG)"
+        self._full_bounds: tuple[float, float, float, float] | None = None
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -41,19 +43,12 @@ class CScanView(QWidget):
         lay.addWidget(hdr)
 
         self.plot = pg.PlotWidget()
-        self.plot.setBackground("#0A0F18")
         self.plot.showGrid(x=True, y=True, alpha=0.18)
-        self.plot.setLabel("left", "Beam Angle (°)", color="#9CE67E")
-        self.plot.setLabel("bottom", "Scan Position (mm)", color="#B9A0F8")
+        self.plot.getAxis("left").setWidth(56)
         self.plot.getAxis("left").enableAutoSIPrefix(False)
         self.plot.getAxis("bottom").enableAutoSIPrefix(False)
-        self.plot.getAxis("left").setPen(pg.mkPen("#3DB85C"))
-        self.plot.getAxis("bottom").setPen(pg.mkPen("#8C6EE6"))
-        self.plot.getAxis("left").setTextPen("#A8E6B8")
-        self.plot.getAxis("bottom").setTextPen("#C9B8F8")
 
         self.img_item = pg.ImageItem()
-        self.img_item.setLookupTable(get_lut("OmniScan Classic (White BG)"))
         self.img_item.setLevels((0.0, 100.0))
         self.plot.addItem(self.img_item)
 
@@ -61,43 +56,77 @@ class CScanView(QWidget):
             pos=0.0,
             angle=90,
             movable=True,
-            pen=pg.mkPen("#0066CC", width=1.8),
-            hoverPen=pg.mkPen("#FF9900", width=2.2),
+            pen=pg.mkPen("#0055BB", width=1.6),
+            hoverPen=pg.mkPen("#D97706", width=2.2),
         )
         self.h_line = pg.InfiniteLine(
             pos=55.0,
             angle=0,
             movable=True,
-            pen=pg.mkPen("#0066CC", width=1.4),
-            hoverPen=pg.mkPen("#FF9900", width=2.0),
+            pen=pg.mkPen("#0055BB", width=1.4),
+            hoverPen=pg.mkPen("#D97706", width=2.0),
         )
         self.v_line.sigPositionChanged.connect(self._on_crosshair_moved)
         self.h_line.sigPositionChanged.connect(self._on_crosshair_moved)
         self.plot.addItem(self.v_line)
         self.plot.addItem(self.h_line)
 
+        self._apply_theme(self._palette_name)
         self.plot.scene().sigMouseClicked.connect(self._on_mouse_clicked)
         lay.addWidget(self.plot)
 
-    def set_palette(self, palette_name: str) -> None:
+    def _apply_theme(self, palette_name: str) -> None:
+        light = is_light_palette(palette_name)
+        sec_label = self._cscan.secondary_label if self._cscan is not None else "Beam Angle (°)"
+        if light:
+            self.plot.setBackground("#FFFFFF")
+            self.plot.setLabel("left", sec_label, color="#1B5E20")
+            self.plot.setLabel("bottom", "Scan Position (mm)", color="#4A148C")
+            self.plot.getAxis("left").setPen(pg.mkPen("#2E7D32"))
+            self.plot.getAxis("bottom").setPen(pg.mkPen("#5E35B1"))
+            self.plot.getAxis("left").setTextPen("#1E293B")
+            self.plot.getAxis("bottom").setTextPen("#1E293B")
+            self.v_line.setPen(pg.mkPen("#0055BB", width=1.6))
+            self.h_line.setPen(pg.mkPen("#0055BB", width=1.4))
+        else:
+            self.plot.setBackground("#000000")
+            self.plot.setLabel("left", sec_label, color="#9CE67E")
+            self.plot.setLabel("bottom", "Scan Position (mm)", color="#B9A0F8")
+            self.plot.getAxis("left").setPen(pg.mkPen("#3DB85C"))
+            self.plot.getAxis("bottom").setPen(pg.mkPen("#8C6EE6"))
+            self.plot.getAxis("left").setTextPen("#A8E6B8")
+            self.plot.getAxis("bottom").setTextPen("#C9B8F8")
+            self.v_line.setPen(pg.mkPen("#39D0FF", width=1.6))
+            self.h_line.setPen(pg.mkPen("#39D0FF", width=1.4))
         self.img_item.setLookupTable(get_lut(palette_name))
+
+    def set_palette(self, palette_name: str) -> None:
+        self._palette_name = palette_name
+        self._apply_theme(palette_name)
 
     def set_display_mode(self, mode: str) -> None:
         self._mode = mode
         if self._cscan is not None:
-            self._render_current()
+            self._render_current(reset_range=False)
 
-    def set_cscan(self, cscan: CScanResult, *, group_name: str, gate_desc: str = "Gate A") -> None:
+    def set_cscan(
+        self,
+        cscan: CScanResult,
+        *,
+        group_name: str,
+        gate_desc: str = "Gate A",
+        reset_range: bool = True,
+    ) -> None:
         self._cscan = cscan
-        self.plot.setLabel("left", cscan.secondary_label, color="#9CE67E")
+        self._apply_theme(self._palette_name)
         dropouts = int(np.sum(~cscan.has_data_mask[:, 0])) if cscan.has_data_mask.size else 0
         self.title_label.setText(f"C-SCAN  ({group_name} — {gate_desc})")
         self.info_label.setText(
             f"Length: {cscan.scan_coords_mm[-1] - cscan.scan_coords_mm[0]:.1f} mm  |  Drop-outs: {dropouts}"
         )
-        self._render_current()
+        self._render_current(reset_range=reset_range)
 
-    def _render_current(self) -> None:
+    def _render_current(self, *, reset_range: bool = True) -> None:
         assert self._cscan is not None
         cs = self._cscan
         if self._mode == "tof":
@@ -110,7 +139,6 @@ class CScanView(QWidget):
             self.img_item.setLevels((lo, hi))
         else:
             raw = cs.peak_amp_pct
-            # Show NaN (no-data drop-outs) as 0 (or distinct neutral background)
             self.img_item.setImage(np.nan_to_num(raw, nan=0.0), autoLevels=False)
             self.img_item.setLevels((0.0, 100.0))
 
@@ -119,6 +147,14 @@ class CScanView(QWidget):
         y0 = float(cs.secondary_coords[0])
         y1 = float(cs.secondary_coords[-1]) if cs.secondary_coords.size > 1 else y0 + 1.0
         self.img_item.setRect(QRectF(x0, y0, max(1e-3, x1 - x0), max(1e-3, y1 - y0)))
+        self._full_bounds = (x0, x1, y0, y1)
+        if reset_range:
+            self.reset_zoom()
+
+    def reset_zoom(self) -> None:
+        if self._full_bounds is None:
+            return
+        x0, x1, y0, y1 = self._full_bounds
         self.plot.setXRange(x0, x1, padding=0.01)
         self.plot.setYRange(y0, y1, padding=0.02)
 
@@ -141,6 +177,8 @@ class CScanView(QWidget):
         self._emit_for_coords(float(self.v_line.value()), float(self.h_line.value()))
 
     def _on_mouse_clicked(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
         if not self.plot.sceneBoundingRect().contains(event.scenePos()):
             return
         pt = self.plot.plotItem.vb.mapSceneToView(event.scenePos())

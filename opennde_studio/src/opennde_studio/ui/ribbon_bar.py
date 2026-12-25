@@ -58,6 +58,7 @@ class OmniPcRibbon(QWidget):
     cscan_mode_changed = Signal(str)  # "peak" | "tof"
     inspector_toggled = Signal(bool)
     about_requested = Signal()
+    reset_zoom_requested = Signal()
     gate_a_changed = Signal(float, float, float)  # start_us, length_us, threshold_pct
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -197,6 +198,13 @@ class OmniPcRibbon(QWidget):
         lg_lay.addLayout(g_col)
 
         lay.addWidget(lg_frame)
+
+        reset_zoom_btn = QPushButton("Reset Zoom")
+        reset_zoom_btn.setMinimumHeight(42)
+        reset_zoom_btn.setToolTip("Đưa khung nhìn A-Scan, B-Scan, C-Scan và S-Scan về tỷ lệ hiển thị đầy đủ (100%)")
+        reset_zoom_btn.clicked.connect(self.reset_zoom_requested.emit)
+        lay.addWidget(reset_zoom_btn)
+
         lay.addStretch(1)
         return w
 
@@ -271,6 +279,10 @@ class OmniPcRibbon(QWidget):
         self.weld_overlay_btn.setChecked(True)
         self.weld_overlay_btn.toggled.connect(self._on_weld_overlay_toggled)
         lay.addWidget(self.weld_overlay_btn)
+
+        reset_btn2 = QPushButton("Reset Zoom (A/B/C/S)")
+        reset_btn2.clicked.connect(self.reset_zoom_requested.emit)
+        lay.addWidget(reset_btn2)
 
         lay.addStretch(1)
         return w

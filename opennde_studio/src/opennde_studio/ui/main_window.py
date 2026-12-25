@@ -104,6 +104,7 @@ class OpenNdeMainWindow(QMainWindow):
         self.ribbon.cscan_mode_changed.connect(self.analysis_workspace.set_cscan_mode)
         self.ribbon.inspector_toggled.connect(self.inspector.setVisible)
         self.ribbon.about_requested.connect(self.show_about_dialog)
+        self.ribbon.reset_zoom_requested.connect(self.analysis_workspace.reset_all_zoom)
         self.ribbon.gate_a_changed.connect(self.analysis_workspace.set_gate_a)
 
         self.analysis_workspace.readout_updated.connect(self._on_readout_updated)
@@ -147,6 +148,7 @@ class OpenNdeMainWindow(QMainWindow):
         self.ribbon.set_groups(group_labels)
         self.inspector.load_document(doc)
 
+        self.ribbon.switch_to_analysis_tab()
         g_start_us, g_len_us, g_thr = self.analysis_workspace.load_reader(
             new_reader,
             group_index=0,
@@ -159,7 +161,6 @@ class OpenNdeMainWindow(QMainWindow):
             self._demo_dir = tempfile.TemporaryDirectory(prefix="opennde_studio_demo_")
         paths = generate_multipass_weld_demo(self._demo_dir.name)
         self.open_nde_file(paths["master"])
-        self.ribbon.switch_to_analysis_tab()
 
     def _on_open_file_dialog(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(
@@ -170,7 +171,6 @@ class OpenNdeMainWindow(QMainWindow):
         )
         if path_str:
             self.open_nde_file(Path(path_str))
-            self.ribbon.switch_to_analysis_tab()
 
     def _on_mode_changed(self, mode: str) -> None:
         self.mode_stack.setCurrentIndex(1 if mode == "merge" else 0)
@@ -189,6 +189,7 @@ class OpenNdeMainWindow(QMainWindow):
 
     def _on_palette_changed(self, palette_name: str) -> None:
         self.analysis_workspace.set_palette(palette_name)
+        self.merge_workspace.preview_sscan.set_palette(palette_name)
         self.readout_strip.set_palette(palette_name)
 
     def _on_readout_updated(self, ro: OmniPcReadout, gain_db: float | None) -> None:
@@ -197,7 +198,6 @@ class OpenNdeMainWindow(QMainWindow):
 
     def _open_merged_in_analysis(self, path_str: str) -> None:
         self.open_nde_file(Path(path_str))
-        self.ribbon.switch_to_analysis_tab()
 
     def closeEvent(self, event) -> None:
         if self._active_reader is not None:
