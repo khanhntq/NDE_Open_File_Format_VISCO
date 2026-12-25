@@ -12,8 +12,36 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from opennde_studio.dsp.interpolation import (
+    SMOOTH_MODEL_BSPLINE,
+    SMOOTH_MODEL_CATMULL_ROM,
+    catmull_rom_weights,
+    sample_1d_per_beam_cubic,
+    sample_2d_curvilinear_bicubic,
+)
 from opennde_studio.dsp.scaling import scale_values
 from opennde_studio.models import BeamInfo, DatasetInfo
+
+
+@dataclass(slots=True)
+class _PolarViewportLUT:
+    """Cached polar coordinate lookup table for a specific Cartesian S-Scan viewport."""
+
+    bounds_mm: tuple[float, float, float, float]
+    nx: int
+    ny: int
+    valid: np.ndarray  # bool (nx, ny)
+    beam_frac_v: np.ndarray  # float64 (n_valid,) in sorted-beam coordinates
+    b0_s: np.ndarray  # int32 (n_valid,)
+    b1_s: np.ndarray  # int32 (n_valid,)
+    bm1_s: np.ndarray  # int32 (n_valid,)
+    b2_s: np.ndarray  # int32 (n_valid,)
+    s_frac_m1: np.ndarray  # float64 (n_valid,)
+    s_frac_0: np.ndarray  # float64 (n_valid,)
+    s_frac_1: np.ndarray  # float64 (n_valid,)
+    s_frac_2: np.ndarray  # float64 (n_valid,)
+    uniform_vel_t0: bool
+
 
 
 def skew_sign_for_angle(skew_deg: float) -> float:
@@ -219,6 +247,17 @@ class SScanReconstructor:
             s1_b = np.clip(s0_b + 1, 0, self.n_samples - 1)
             ws_b = np.clip(s_frac_b - s0_b, 0.0, 1.0).astype(np.float32)
 
+            self._order = order
+            self._ang_sorted = ang_sorted
+            self._v0_sorted = v0_sorted
+            self._vel_sorted = vel_sorted
+            self._t0_sorted = t0_sorted
+            self._sign_mean = sign_mean
+            self._uniform_vel_t0 = bool(
+                np.ptp(vel_sorted) <= 1e-6 and np.ptp(t0_sorted) <= 1e-12
+            )
+            self._vp_lut_cache: _PolarViewportLUT | None = None
+
             self._b0 = order[b_lo_s]
             self._b1 = order[b_hi_s]
             self._wb = wb
@@ -293,6 +332,17 @@ class SScanReconstructor:
                 & (s_frac_b <= self.n_samples - 1)
                 & (WW >= 0.0)
             )
+            self._order = order
+            self._v0_sorted = v0_sorted
+            self._vel_sorted = vel_sorted
+            self._t0_sorted = t0_sorted
+            self._ang_rad_0 = ang_rad_0
+            self._sign_0 = sign_0
+            self._uniform_vel_t0 = bool(
+                np.ptp(vel_sorted) <= 1e-6 and np.ptp(t0_sorted) <= 1e-12
+            )
+            self._vp_lut_cache: _PolarViewportLUT | None = None
+
             self._b0 = order[b_lo_s]
             self._b1 = order[b_hi_s]
             self._wb = wb
@@ -303,6 +353,224 @@ class SScanReconstructor:
             self._s1_b = np.clip(self._s0_b + 1, 0, self.n_samples - 1)
             self._ws_b = np.clip(s_frac_b - self._s0_b, 0.0, 1.0).astype(np.float32)
             self._valid = valid
+
+    def _get_polar_viewport_lut(
+        self,
+        bounds_mm: tuple[float, float, float, float],
+        nx: int,
+        ny: int,
+    ) -> _PolarViewportLUT:
+        """Build or reuse cached polar coordinates for an arbitrary Cartesian viewport."""
+        cache = self._vp_lut_cache
+        if (
+            cache is not None
+            and cache.nx == nx
+            and cache.ny == ny
+            and all(abs(a - b) <= 1e-6 for a, b in zip(cache.bounds_mm, bounds_mm))
+        ):
+            return cache
+
+        v0, v1, w0, w1 = bounds_mm
+        dv_step = (v1 - v0) / max(nx, 1)
+        dw_step = (w1 - w0) / max(ny, 1)
+        v_grid = v0 + (np.arange(nx, dtype=np.float64) + 0.5) * dv_step
+        w_grid = w0 + (np.arange(ny, dtype=np.float64) + 0.5) * dw_step
+        VV, WW = np.meshgrid(v_grid, w_grid, indexing="ij")
+
+        n_beams = len(self.beams)
+        if self.is_sectorial:
+            v0_mean = float(np.mean(self._v0_sorted))
+            dv = (VV - v0_mean) * self._sign_mean
+            theta_est = np.rad2deg(np.arctan2(dv, np.maximum(WW, 1e-6)))
+            v0_pixel = np.interp(theta_est, self._ang_sorted, self._v0_sorted)
+            dv = (VV - v0_pixel) * self._sign_mean
+            theta_deg = np.rad2deg(np.arctan2(dv, np.maximum(WW, 1e-6)))
+            radius_mm = np.hypot(dv, WW)
+            beam_frac = np.interp(
+                theta_deg,
+                self._ang_sorted,
+                np.arange(n_beams, dtype=np.float64),
+                left=-1.0,
+                right=-1.0,
+            )
+            valid = (beam_frac >= 0.0) & (beam_frac <= n_beams - 1) & (WW >= 0.0)
+        else:
+            v_proj = VV - self._sign_0 * WW * np.tan(self._ang_rad_0)
+            if n_beams == 1:
+                beam_frac = np.where(np.abs(v_proj - self._v0_sorted[0]) <= 3.0, 0.0, -1.0)
+            else:
+                beam_frac = np.interp(
+                    v_proj,
+                    self._v0_sorted,
+                    np.arange(n_beams, dtype=np.float64),
+                    left=-1.0,
+                    right=-1.0,
+                )
+            radius_mm = WW / max(abs(np.cos(self._ang_rad_0)), 1e-3)
+            valid = (beam_frac >= 0.0) & (beam_frac <= n_beams - 1) & (WW >= 0.0)
+
+        b_lo_s = np.clip(np.floor(beam_frac).astype(np.int32), 0, n_beams - 1)
+        b_hi_s = np.clip(b_lo_s + 1, 0, n_beams - 1)
+        inv_res = 1.0 / max(self.us_res_s, 1e-12)
+
+        s_frac_a = (
+            2.0 * radius_mm / np.maximum(self._vel_sorted[b_lo_s], 1.0)
+            - (self.us_offset_s + self._t0_sorted[b_lo_s])
+        ) * inv_res
+        s_frac_b = (
+            2.0 * radius_mm / np.maximum(self._vel_sorted[b_hi_s], 1.0)
+            - (self.us_offset_s + self._t0_sorted[b_hi_s])
+        ) * inv_res
+
+        valid &= (
+            (s_frac_a >= 0.0)
+            & (s_frac_a <= self.n_samples - 1)
+            & (s_frac_b >= 0.0)
+            & (s_frac_b <= self.n_samples - 1)
+        )
+
+        bf_v = beam_frac[valid]
+        rad_v = radius_mm[valid]
+        b0_v = np.clip(np.floor(bf_v).astype(np.int32), 0, n_beams - 1)
+        b1_v = np.minimum(b0_v + 1, n_beams - 1)
+        bm1_v = np.maximum(b0_v - 1, 0)
+        b2_v = np.minimum(b0_v + 2, n_beams - 1)
+
+        s0_v = s_frac_a[valid]
+        if self._uniform_vel_t0:
+            sm1_v = s0_v
+            s1_v = s0_v
+            s2_v = s0_v
+        else:
+            s1_v = s_frac_b[valid]
+            sm1_v = (
+                2.0 * rad_v / np.maximum(self._vel_sorted[bm1_v], 1.0)
+                - (self.us_offset_s + self._t0_sorted[bm1_v])
+            ) * inv_res
+            s2_v = (
+                2.0 * rad_v / np.maximum(self._vel_sorted[b2_v], 1.0)
+                - (self.us_offset_s + self._t0_sorted[b2_v])
+            ) * inv_res
+
+        lut = _PolarViewportLUT(
+            bounds_mm=bounds_mm,
+            nx=nx,
+            ny=ny,
+            valid=valid,
+            beam_frac_v=bf_v,
+            b0_s=b0_v,
+            b1_s=b1_v,
+            bm1_s=bm1_v,
+            b2_s=b2_v,
+            s_frac_m1=sm1_v,
+            s_frac_0=s0_v,
+            s_frac_1=s1_v,
+            s_frac_2=s2_v,
+            uniform_vel_t0=self._uniform_vel_t0,
+        )
+        self._vp_lut_cache = lut
+        return lut
+
+    def reconstruct_viewport(
+        self,
+        raw_beam_slice: np.ndarray,
+        *,
+        bounds_mm: tuple[float, float, float, float] | None = None,
+        nx: int | None = None,
+        ny: int | None = None,
+        method: str = "bilinear",
+    ) -> SScanImage:
+        """Reconstruct a raw [Beam, Ultrasound] slice onto an arbitrary Cartesian viewport.
+
+        Supports polar-domain ``"bilinear"``, ``"catmull_rom_clamped"`` (4-neighbor clamped
+        Catmull-Rom), and ``"bspline_sigg_hadwiger"`` (Sigg & Hadwiger cubic B-spline),
+        keeping deep zooms (5x–100x) and angled fan edges razor-sharp and artifact-free.
+        """
+        v0, v1, w0, w1 = bounds_mm if bounds_mm is not None else self.bounds_mm
+        out_nx = int(nx if nx is not None else self.nx)
+        out_ny = int(ny if ny is not None else self.ny)
+
+        if not self._enabled or out_nx <= 0 or out_ny <= 0:
+            return SScanImage(
+                image=np.full((max(out_nx, 1), max(out_ny, 1)), np.nan, dtype=np.float32),
+                v_min_mm=v0,
+                v_max_mm=v1,
+                w_min_mm=w0,
+                w_max_mm=w1,
+            )
+
+        scaled = scale_values(raw_beam_slice, self.dataset.data_value)
+        if scaled.ndim == 1:
+            scaled = scaled[None, :]
+        if self.dataset.data_value.unit_min < 0.0:
+            scaled = np.abs(scaled)
+        scaled_sorted = np.ascontiguousarray(scaled[self._order, :], dtype=np.float32)
+
+        lut = self._get_polar_viewport_lut((v0, v1, w0, w1), out_nx, out_ny)
+        img = np.full((out_nx, out_ny), np.nan, dtype=np.float32)
+        if lut.beam_frac_v.size == 0:
+            return SScanImage(image=img, v_min_mm=v0, v_max_mm=v1, w_min_mm=w0, w_max_mm=w1)
+
+        if method in (SMOOTH_MODEL_BSPLINE, SMOOTH_MODEL_CATMULL_ROM):
+            if lut.uniform_vel_t0:
+                vals = sample_2d_curvilinear_bicubic(
+                    scaled_sorted,
+                    lut.beam_frac_v,
+                    lut.s_frac_0,
+                    method=method,
+                )
+            else:
+                # Per-beam wedge delay & velocity exactness: 1D cubic along each beam's true s_k
+                val_m1 = sample_1d_per_beam_cubic(scaled_sorted, lut.bm1_s, lut.s_frac_m1, method=method)
+                val_0 = sample_1d_per_beam_cubic(scaled_sorted, lut.b0_s, lut.s_frac_0, method=method)
+                val_1 = sample_1d_per_beam_cubic(scaled_sorted, lut.b1_s, lut.s_frac_1, method=method)
+                val_2 = sample_1d_per_beam_cubic(scaled_sorted, lut.b2_s, lut.s_frac_2, method=method)
+                ab = np.clip(lut.beam_frac_v - lut.b0_s, 0.0, 1.0)
+
+                if method == SMOOTH_MODEL_BSPLINE:
+                    ab2 = ab * ab
+                    ab3 = ab2 * ab
+                    oma = 1.0 - ab
+                    wb0 = ((1.0 / 6.0) * (oma * oma * oma)).astype(np.float32)
+                    wb1 = ((1.0 / 6.0) * (3.0 * ab3 - 6.0 * ab2 + 4.0)).astype(np.float32)
+                    wb2 = ((1.0 / 6.0) * (-3.0 * ab3 + 3.0 * ab2 + 3.0 * ab + 1.0)).astype(np.float32)
+                    wb3 = ((1.0 / 6.0) * ab3).astype(np.float32)
+                    vals = wb0 * val_m1 + wb1 * val_0 + wb2 * val_1 + wb3 * val_2
+                else:
+                    cb0, cb1, cb2, cb3 = catmull_rom_weights(ab)
+                    raw_cr = (
+                        cb0.astype(np.float32) * val_m1
+                        + cb1.astype(np.float32) * val_0
+                        + cb2.astype(np.float32) * val_1
+                        + cb3.astype(np.float32) * val_2
+                    )
+                    # Strict 4-neighbor enclosing polar cell [min, max] clamp
+                    s0_a = np.clip(np.floor(lut.s_frac_0).astype(np.int32), 0, self.n_samples - 1)
+                    s1_a = np.minimum(s0_a + 1, self.n_samples - 1)
+                    s0_b = np.clip(np.floor(lut.s_frac_1).astype(np.int32), 0, self.n_samples - 1)
+                    s1_b = np.minimum(s0_b + 1, self.n_samples - 1)
+                    p00 = scaled_sorted[lut.b0_s, s0_a]
+                    p01 = scaled_sorted[lut.b0_s, s1_a]
+                    p10 = scaled_sorted[lut.b1_s, s0_b]
+                    p11 = scaled_sorted[lut.b1_s, s1_b]
+                    cell_min = np.fmin(np.fmin(p00, p01), np.fmin(p10, p11))
+                    cell_max = np.fmax(np.fmax(p00, p01), np.fmax(p10, p11))
+                    vals = np.clip(raw_cr, cell_min, cell_max).astype(np.float32)
+        else:
+            # Fast polar bilinear baseline
+            wb = np.clip(lut.beam_frac_v - lut.b0_s, 0.0, 1.0).astype(np.float32)
+            s0_a = np.clip(np.floor(lut.s_frac_0).astype(np.int32), 0, self.n_samples - 1)
+            s1_a = np.minimum(s0_a + 1, self.n_samples - 1)
+            ws_a = np.clip(lut.s_frac_0 - s0_a, 0.0, 1.0).astype(np.float32)
+            s0_b = np.clip(np.floor(lut.s_frac_1).astype(np.int32), 0, self.n_samples - 1)
+            s1_b = np.minimum(s0_b + 1, self.n_samples - 1)
+            ws_b = np.clip(lut.s_frac_1 - s0_b, 0.0, 1.0).astype(np.float32)
+            top = (1.0 - ws_a) * scaled_sorted[lut.b0_s, s0_a] + ws_a * scaled_sorted[lut.b0_s, s1_a]
+            bot = (1.0 - ws_b) * scaled_sorted[lut.b1_s, s0_b] + ws_b * scaled_sorted[lut.b1_s, s1_b]
+            vals = ((1.0 - wb) * top + wb * bot).astype(np.float32)
+
+        img[lut.valid] = vals
+        return SScanImage(image=img, v_min_mm=v0, v_max_mm=v1, w_min_mm=w0, w_max_mm=w1)
 
     def reconstruct(self, raw_beam_slice: np.ndarray) -> SScanImage:
         """Reconstruct a single 2D [Beam, Ultrasound] raw slice into a Cartesian S-Scan."""

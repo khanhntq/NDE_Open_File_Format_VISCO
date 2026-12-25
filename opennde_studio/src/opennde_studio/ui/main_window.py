@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from opennde_studio import __app_name__, __company__, __nde_target_version__, __version__
+from opennde_studio.dsp.interpolation import DEFAULT_SMOOTH_MODEL, normalize_smooth_model
 from opennde_studio.dsp.scaling import OmniPcReadout
 from opennde_studio.i18n import i18n, tr
 from opennde_studio.io.hdf5_reader import NdeFileReader
@@ -27,6 +29,7 @@ from opennde_studio.ui.inspector_dock import SetupInspectorWidget
 from opennde_studio.ui.merge.merge_workspace import MergeWorkspace
 from opennde_studio.ui.readout_strip import OmniPcReadoutStrip
 from opennde_studio.ui.ribbon_bar import OmniPcRibbon
+from opennde_studio.ui.settings_dialog import SettingsDialog
 from opennde_studio.ui.views.analysis_workspace import AnalysisWorkspace
 
 
@@ -42,9 +45,12 @@ class OpenNdeMainWindow(QMainWindow):
 
         self._active_reader: NdeFileReader | None = None
         self._demo_dir: tempfile.TemporaryDirectory[str] | None = None
+        self._video_smooth_enabled: bool = True
+        self._smooth_model: str = DEFAULT_SMOOTH_MODEL
 
         self._build_ui()
         self._wire_signals()
+        self._load_persisted_display_settings()
 
         if initial_file is not None and initial_file.is_file():
             self.open_nde_file(initial_file)
@@ -98,11 +104,13 @@ class OpenNdeMainWindow(QMainWindow):
         self.ribbon.group_changed.connect(self._on_group_changed)
         self.ribbon.palette_changed.connect(self._on_palette_changed)
         self.ribbon.video_smooth_toggled.connect(self._on_video_smooth_toggled)
+        self.ribbon.smooth_model_changed.connect(self._on_smooth_model_changed)
         self.ribbon.merged_bscan_toggled.connect(self.analysis_workspace.set_merged_bscan)
         self.ribbon.corrected_cscan_toggled.connect(self.analysis_workspace.set_corrected_cscan)
         self.ribbon.weld_overlay_toggled.connect(self.analysis_workspace.set_weld_overlay_visible)
         self.ribbon.cscan_mode_changed.connect(self.analysis_workspace.set_cscan_mode)
         self.ribbon.inspector_toggled.connect(self.inspector.setVisible)
+        self.ribbon.settings_requested.connect(self.show_settings_dialog)
         self.ribbon.about_requested.connect(self.show_about_dialog)
         self.ribbon.reset_zoom_requested.connect(self.analysis_workspace.reset_all_zoom)
         self.ribbon.gate_a_changed.connect(self.analysis_workspace.set_gate_a)
@@ -114,9 +122,55 @@ class OpenNdeMainWindow(QMainWindow):
         self.merge_workspace.open_merged_file_requested.connect(self._open_merged_in_analysis)
         i18n.language_changed.connect(self._on_language_changed)
 
+    def _load_persisted_display_settings(self) -> None:
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+        qs = QSettings("VISCO", "OpenNDE Studio")
+        raw_enabled = qs.value("display/video_smooth_enabled", True)
+        if isinstance(raw_enabled, str):
+            enabled = raw_enabled.lower() not in ("false", "0", "no")
+        else:
+            enabled = bool(raw_enabled)
+        model = normalize_smooth_model(str(qs.value("display/smooth_model", DEFAULT_SMOOTH_MODEL)))
+        self._apply_smooth_settings(enabled, model, persist=False)
+
+    def _save_persisted_display_settings(self) -> None:
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+        qs = QSettings("VISCO", "OpenNDE Studio")
+        qs.setValue("display/video_smooth_enabled", self._video_smooth_enabled)
+        qs.setValue("display/smooth_model", self._smooth_model)
+
+    def _apply_smooth_settings(
+        self, enabled: bool, model: str, *, persist: bool = True
+    ) -> None:
+        self._video_smooth_enabled = bool(enabled)
+        self._smooth_model = normalize_smooth_model(model)
+        self.ribbon.set_video_smooth_state(self._video_smooth_enabled)
+        self.ribbon.set_smooth_model(self._smooth_model)
+        self.analysis_workspace.set_smooth_model(self._smooth_model)
+        self.merge_workspace.preview_sscan.set_smooth_model(self._smooth_model)
+        self.analysis_workspace.set_video_smooth(self._video_smooth_enabled)
+        self.merge_workspace.preview_sscan.set_video_smooth(self._video_smooth_enabled)
+        if persist:
+            self._save_persisted_display_settings()
+
     def _on_language_changed(self, _lang: str) -> None:
         if self._active_reader is None:
             self.statusBar().showMessage(tr("status.ready"))
+
+    def show_settings_dialog(self) -> None:
+        dlg = SettingsDialog(
+            video_smooth_enabled=self._video_smooth_enabled,
+            smooth_model=self._smooth_model,
+            parent=self,
+        )
+        if dlg.exec():
+            self._apply_smooth_settings(
+                dlg.selected_video_smooth(),
+                dlg.selected_smooth_model(),
+                persist=True,
+            )
 
     def show_about_dialog(self) -> None:
         dlg = AboutDialog(self)
@@ -202,8 +256,16 @@ class OpenNdeMainWindow(QMainWindow):
         self.readout_strip.set_palette(palette_name)
 
     def _on_video_smooth_toggled(self, enabled: bool) -> None:
-        self.analysis_workspace.set_video_smooth(enabled)
-        self.merge_workspace.preview_sscan.set_video_smooth(enabled)
+        self._video_smooth_enabled = bool(enabled)
+        self.analysis_workspace.set_video_smooth(self._video_smooth_enabled)
+        self.merge_workspace.preview_sscan.set_video_smooth(self._video_smooth_enabled)
+        self._save_persisted_display_settings()
+
+    def _on_smooth_model_changed(self, model: str) -> None:
+        self._smooth_model = normalize_smooth_model(model)
+        self.analysis_workspace.set_smooth_model(self._smooth_model)
+        self.merge_workspace.preview_sscan.set_smooth_model(self._smooth_model)
+        self._save_persisted_display_settings()
 
     def _on_readout_updated(self, ro: OmniPcReadout, gain_db: float | None) -> None:
         self.readout_strip.update_readout(ro)

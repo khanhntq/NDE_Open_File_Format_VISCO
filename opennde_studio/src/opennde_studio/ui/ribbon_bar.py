@@ -17,6 +17,11 @@ from PySide6.QtWidgets import (
 )
 
 from opennde_studio.dsp.colormaps import PALETTE_REGISTRY
+from opennde_studio.dsp.interpolation import (
+    SMOOTH_MODEL_BSPLINE,
+    SMOOTH_MODEL_CATMULL_ROM,
+    normalize_smooth_model,
+)
 from opennde_studio.i18n import get_language, i18n, set_language, tr
 
 
@@ -61,8 +66,10 @@ class OmniPcRibbon(QWidget):
     corrected_cscan_toggled = Signal(bool)
     weld_overlay_toggled = Signal(bool)
     video_smooth_toggled = Signal(bool)
+    smooth_model_changed = Signal(str)  # "catmull_rom_clamped" | "bspline_sigg_hadwiger"
     cscan_mode_changed = Signal(str)  # "peak" | "tof"
     inspector_toggled = Signal(bool)
+    settings_requested = Signal()
     about_requested = Signal()
     reset_zoom_requested = Signal()
     gate_a_changed = Signal(float, float, float)  # start_us, length_us, threshold_pct
@@ -119,6 +126,12 @@ class OmniPcRibbon(QWidget):
         self.inspector_btn.setChecked(True)
         self.inspector_btn.toggled.connect(self.inspector_toggled.emit)
         nav_lay.addWidget(self.inspector_btn)
+
+        self.settings_btn = QPushButton(tr("btn.settings"))
+        self.settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.settings_btn.setToolTip(tr("tooltip.settings"))
+        self.settings_btn.clicked.connect(self.settings_requested.emit)
+        nav_lay.addWidget(self.settings_btn)
 
         self.about_btn = QPushButton(tr("btn.about"))
         self.about_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -298,6 +311,15 @@ class OmniPcRibbon(QWidget):
         self.video_smooth_btn.toggled.connect(self._on_video_smooth_toggled)
         lay.addWidget(self.video_smooth_btn)
 
+        self.smooth_model_lbl = QLabel(tr("lbl.smooth_model"))
+        lay.addWidget(self.smooth_model_lbl)
+        self.smooth_model_combo = QComboBox()
+        self.smooth_model_combo.addItem(tr("smooth_model.catmull_rom"), SMOOTH_MODEL_CATMULL_ROM)
+        self.smooth_model_combo.addItem(tr("smooth_model.bspline"), SMOOTH_MODEL_BSPLINE)
+        self.smooth_model_combo.setToolTip(tr("tooltip.smooth_model"))
+        self.smooth_model_combo.currentIndexChanged.connect(self._on_smooth_model_combo_changed)
+        lay.addWidget(self.smooth_model_combo)
+
         self.merged_bscan_btn = QPushButton(tr("btn.merged_bscan_on"))
         self.merged_bscan_btn.setCheckable(True)
         self.merged_bscan_btn.setChecked(True)
@@ -360,6 +382,8 @@ class OmniPcRibbon(QWidget):
             self._nav_buttons[key].setText(tr(f"tab.{key}"))
 
         self.inspector_btn.setText(tr("btn.inspector"))
+        self.settings_btn.setText(tr("btn.settings"))
+        self.settings_btn.setToolTip(tr("tooltip.settings"))
         self.about_btn.setText(tr("btn.about"))
         self.about_btn.setToolTip(tr("tooltip.about"))
 
@@ -392,6 +416,10 @@ class OmniPcRibbon(QWidget):
             tr("btn.video_smooth_on") if self.video_smooth_btn.isChecked() else tr("btn.video_smooth_off")
         )
         self.video_smooth_btn.setToolTip(tr("tooltip.video_smooth"))
+        self.smooth_model_lbl.setText(tr("lbl.smooth_model"))
+        self.smooth_model_combo.setItemText(0, tr("smooth_model.catmull_rom"))
+        self.smooth_model_combo.setItemText(1, tr("smooth_model.bspline"))
+        self.smooth_model_combo.setToolTip(tr("tooltip.smooth_model"))
         self.merged_bscan_btn.setText(
             tr("btn.merged_bscan_on") if self.merged_bscan_btn.isChecked() else tr("btn.merged_bscan_off")
         )
@@ -440,6 +468,26 @@ class OmniPcRibbon(QWidget):
     def _on_video_smooth_toggled(self, checked: bool) -> None:
         self.video_smooth_btn.setText(tr("btn.video_smooth_on") if checked else tr("btn.video_smooth_off"))
         self.video_smooth_toggled.emit(checked)
+
+    def _on_smooth_model_combo_changed(self, idx: int) -> None:
+        model = self.smooth_model_combo.itemData(idx)
+        if model:
+            self.smooth_model_changed.emit(str(model))
+
+    def set_video_smooth_state(self, enabled: bool) -> None:
+        state = bool(enabled)
+        self.video_smooth_btn.blockSignals(True)
+        self.video_smooth_btn.setChecked(state)
+        self.video_smooth_btn.setText(tr("btn.video_smooth_on") if state else tr("btn.video_smooth_off"))
+        self.video_smooth_btn.blockSignals(False)
+
+    def set_smooth_model(self, model: str) -> None:
+        norm = normalize_smooth_model(model)
+        idx = self.smooth_model_combo.findData(norm)
+        if idx >= 0:
+            self.smooth_model_combo.blockSignals(True)
+            self.smooth_model_combo.setCurrentIndex(idx)
+            self.smooth_model_combo.blockSignals(False)
 
     def _on_merged_bscan_toggled(self, checked: bool) -> None:
         self.merged_bscan_btn.setText(tr("btn.merged_bscan_on") if checked else tr("btn.merged_bscan_off"))

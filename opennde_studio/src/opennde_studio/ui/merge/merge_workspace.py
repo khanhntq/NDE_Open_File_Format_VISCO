@@ -1007,7 +1007,7 @@ class MergeWorkspace(QWidget):
         if not self._plan or not self._bucket_reconstructors:
             return
 
-        images = []
+        recon_slices = []
         beam_indices = []
         active_labels: list[str] = []
 
@@ -1037,13 +1037,13 @@ class MergeWorkspace(QWidget):
             if ds is None:
                 continue
             raw_slice = reader.read_scan_slice(ds, src_idx)
-            images.append(recon.reconstruct(raw_slice))
+            recon_slices.append((recon, raw_slice))
             mid_beam = (len(ds.beam_dimension.beams) // 2) if ds.beam_dimension else 0
             beam_indices.append(mid_beam)
             active_labels.append(f"GR-{b_idx + 1} ({bucket.skew_angle_deg:.0f}°)")
 
-        if images:
-            self.preview_sscan.update_multi_sscan(images, beam_indices)
+        if recon_slices:
+            self.preview_sscan.update_multi_sscan_polar(recon_slices, beam_indices)
             self.preview_sscan.info_label.setText(f"{' + '.join(active_labels)} @ {u_mm:.1f} mm")
 
     def _update_sidebar_summary(self) -> None:

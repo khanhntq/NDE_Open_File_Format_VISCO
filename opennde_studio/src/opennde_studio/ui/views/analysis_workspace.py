@@ -457,10 +457,22 @@ class AnalysisWorkspace(QWidget):
         self.bscan_view.set_palette(palette_name, is_bipolar=is_bip)
 
     def set_video_smooth(self, enabled: bool) -> None:
-        """Toggle peak-preserving Anisotropic Diffusion on B/C/S-Scan (A-Scan stays 100% raw)."""
+        """Toggle viewport-adaptive bicubic Video Smooth on B/C/S-Scan (A-Scan stays 100% raw)."""
         self.cscan_view.set_video_smooth(enabled)
         self.bscan_view.set_video_smooth(enabled)
         self.sscan_view.set_video_smooth(enabled)
+
+    def set_smooth_model(self, model: str) -> None:
+        """Select bicubic interpolation model ('catmull_rom_clamped' or 'bspline_sigg_hadwiger') for B/C/S-Scan."""
+        self.cscan_view.set_smooth_model(model)
+        self.bscan_view.set_smooth_model(model)
+        self.sscan_view.set_smooth_model(model)
+
+    def flush_viewport_resamples(self) -> None:
+        """Immediately synchronize viewport-adaptive bicubic images across C, B, and S views."""
+        self.cscan_view.flush_viewport_resample()
+        self.bscan_view.flush_viewport_resample()
+        self.sscan_view.flush_viewport_resample()
 
     def set_merged_bscan(self, merged: bool) -> None:
         self._merged_bscan = bool(merged)
@@ -856,22 +868,29 @@ class AnalysisWorkspace(QWidget):
         self._scan_idx = int(np.clip(self._scan_idx, 0, max(0, scan_dim.quantity - 1)))
         scan_mm = (scan_dim.offset + self._scan_idx * scan_dim.resolution) * 1000.0
 
-        # S-Scan update (single or Dual-Sided Combined!)
+        # S-Scan update (single or Dual-Sided Combined, directly from raw polar slices for sharp deep zoom!)
         if len(self._dual_groups) >= 2 and len(self._reconstructors) == len(self._dual_groups):
-            imgs = []
+            recon_slices = []
             b_indices = []
             for grp_i, recon in zip(self._dual_groups, self._reconstructors):
                 g_ds = grp_i.primary_ascan_dataset
                 if g_ds is None:
                     continue
                 r_slice = self._reader.read_scan_slice(g_ds, self._scan_idx, self._v_idx)
-                imgs.append(recon.reconstruct(r_slice))
+                recon_slices.append((recon, r_slice))
                 n_b = len(g_ds.beam_dimension.beams) if g_ds.beam_dimension else 1
                 b_indices.append(int(np.clip(self._beam_idx, 0, max(0, n_b - 1))))
-            self.sscan_view.update_multi_sscan(imgs, b_indices)
+            self.sscan_view.update_multi_sscan_polar(
+                recon_slices, b_indices, use_full_bounds=reset_range
+            )
         elif self._reconstructors:
             raw_slice = self._reader.read_scan_slice(ds0, self._scan_idx, self._v_idx)
-            self.sscan_view.update_sscan(self._reconstructors[0].reconstruct(raw_slice), self._beam_idx)
+            self.sscan_view.update_sscan_polar(
+                self._reconstructors[0],
+                raw_slice,
+                self._beam_idx,
+                use_full_bounds=reset_range,
+            )
 
         # In Dual-Sided Combined mode, display A-Scan & Readout from whichever side produced the C-Scan peak!
         active_group = self._group
