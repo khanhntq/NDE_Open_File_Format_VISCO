@@ -32,7 +32,7 @@ def compute_weld_overlay(
     if thickness_mm <= 0.0:
         thickness_mm = 25.0
 
-    skip_depths = [k * thickness_mm for k in (1, 2, 3) if k * thickness_mm <= max_depth_mm * 1.05]
+    skip_depths = [k * thickness_mm for k in (1, 2, 3, 4) if k * thickness_mm <= max_depth_mm * 1.05]
 
     if specimen is None or specimen.weld is None:
         return WeldOverlayGeometry(
@@ -45,7 +45,12 @@ def compute_weld_overlay(
     cx = weld.offset * 1000.0
     t_mm = thickness_mm
     land_h = min(weld.land_height * 1000.0, t_mm * 0.4)
-    root_gap_half = max(1.0, (weld.lower_cap_width * 1000.0) * 0.25) if weld.lower_cap_width > 0 else 1.5
+    default_half_gap = min(1.5, max(0.4, t_mm * 0.25))
+    root_gap_half = (
+        max(0.4, (weld.lower_cap_width * 1000.0) * 0.25)
+        if weld.lower_cap_width > 0
+        else default_half_gap
+    )
 
     # Build right half-profile from bottom (w = T) up to top surface (w = 0)
     right_v: list[float] = []

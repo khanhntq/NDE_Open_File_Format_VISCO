@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -66,6 +67,10 @@ class MergeSegmentConfig:
         return skew_flips_v_axis(self.original_skew_deg, self.effective_skew_deg)
 
 
+_FILENAME_SKEW_RE = re.compile(r"(?:^|[_\-\s])sk(?:ew)?[_\-]?(\d{1,3})(?:deg)?(?:$|[_\-\s.])", re.IGNORECASE)
+_STANDARD_SKEW_ANGLES = {0.0, 90.0, 180.0, 270.0}
+
+
 def detect_document_skew(doc: NdeDocument) -> float:
     """Detect primary PAUT/UT probe skew angle (in degrees, e.g. 90.0 or 270.0) from a document."""
     for grp in doc.groups:
@@ -75,6 +80,15 @@ def detect_document_skew(doc: NdeDocument) -> float:
     if doc.wedges:
         return float(doc.wedges[0].skew_angle)
     return 90.0
+
+
+def suggest_skew_from_filename(file_path: Path) -> float | None:
+    """Infer an optional standard skew angle (0/90/180/270°) from field naming tags like '_sk270' or '_Skew270'."""
+    match = _FILENAME_SKEW_RE.search(file_path.stem)
+    if not match:
+        return None
+    angle = float(int(match.group(1)) % 360)
+    return angle if angle in _STANDARD_SKEW_ANGLES else None
 
 
 @dataclass(slots=True)
@@ -293,7 +307,7 @@ class SetupCompatibilityChecker:
             if doc.detected_version != ref.detected_version:
                 soft_warnings.append(
                     f"{label}: Phiên bản NDE khác nhau (v{doc.detected_version} vs v{ref.detected_version}) "
-                    "→ sẽ tự động chuẩn hóa lên Evident NDE v4.4.0."
+                    "→ sẽ tự động chuẩn hóa lên chuẩn mở NDE Open File Format v4.4.0."
                 )
 
         # 2. Per-bucket strict compatibility checks (only needed when >=2 files stitch into the same Group!)
@@ -326,7 +340,7 @@ class SetupCompatibilityChecker:
             skew_list = ", ".join(b.label for b in buckets)
             soft_warnings.append(
                 f"Chế độ gộp đa phía / đa Group ({skew_list}): xuất {total_out_groups} Group độc lập "
-                "trên cùng trục tọa độ mối hàn chuẩn Evident NDE v4.4.0."
+                "trên cùng trục tọa độ mối hàn chuẩn mở NDE Open File Format v4.4.0."
             )
 
         return CompatibilityReport(
