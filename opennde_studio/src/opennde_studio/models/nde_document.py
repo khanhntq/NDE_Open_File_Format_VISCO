@@ -120,6 +120,7 @@ class GateInfo:
     length: float = 0.0
     starts: list[float] = field(default_factory=list)
     lengths: list[float] = field(default_factory=list)
+    produce_cscan_data: bool = False
 
     def start_for_beam(self, beam_idx: int) -> float:
         if self.starts:
@@ -210,6 +211,38 @@ class GroupInfo:
         for proc in self.processes:
             out.extend(proc.gates)
         return out
+
+    @property
+    def primary_gate(self) -> GateInfo | None:
+        """Return primary inspection gate (Gate A / produceCscanData=True), skipping interface Gate I."""
+        all_gates = self.gates
+        if not all_gates:
+            return None
+        for g in all_gates:
+            if g.name.strip().lower() in ("gate a", "a"):
+                return g
+        for g in all_gates:
+            if g.produce_cscan_data and g.name.strip().lower() not in ("gate i", "i"):
+                return g
+        for g in all_gates:
+            if g.name.strip().lower() not in ("gate i", "i"):
+                return g
+        return all_gates[0]
+
+    @property
+    def secondary_gate(self) -> GateInfo | None:
+        """Return secondary inspection gate (Gate B), distinct from Gate A and interface Gate I."""
+        all_gates = self.gates
+        if len(all_gates) < 2:
+            return None
+        prim = self.primary_gate
+        for g in all_gates:
+            if g is not prim and g.name.strip().lower() in ("gate b", "b"):
+                return g
+        for g in all_gates:
+            if g is not prim and g.name.strip().lower() not in ("gate i", "i"):
+                return g
+        return None
 
     @property
     def velocity(self) -> float:

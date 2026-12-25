@@ -545,8 +545,8 @@ class AnalysisWorkspace(QWidget):
         full_len = (us_dim.quantity * us_dim.resolution) if us_dim is not None else 20.0e-6
 
         self._gate_a_custom = False
-        if group.gates:
-            g0 = group.gates[0]
+        g0 = group.primary_gate
+        if g0 is not None:
             self._native_gate_a = g0
             g_start = g0.start_for_beam(mid_beam)
             g_len = g0.length_for_beam(mid_beam)
@@ -806,8 +806,8 @@ class AnalysisWorkspace(QWidget):
         )
 
         gate_b_depth = None
-        if len(active_group.gates) >= 2:
-            gb = active_group.gates[1]
+        gb = active_group.secondary_gate
+        if gb is not None:
             gb_start = gb.start_for_beam(self._beam_idx)
             gb_len = gb.length_for_beam(self._beam_idx)
             if gb_len > 0.0:

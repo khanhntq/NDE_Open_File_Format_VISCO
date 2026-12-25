@@ -128,7 +128,7 @@ class SScanView(QWidget):
         self._overlay = overlay
         self._title_text = title_text
         self.title_label.setText(title_text)
-        self.info_label.setText(f"Plate T={overlay.thickness_mm:.1f} mm")
+        self.info_label.setText(f"{overlay.specimen_label} T={overlay.thickness_mm:.2f} mm")
 
         self._rebuild_overlays()
 

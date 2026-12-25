@@ -149,10 +149,10 @@ class AScanView(QWidget):
 
         peak_abs = float(np.nanmax(np.abs(amp_pct))) if amp_pct.size else 100.0
         if is_bipolar:
-            x_lim = max(105.0, min(205.0, peak_abs * 1.08))
+            x_lim = max(105.0, min(820.0, peak_abs * 1.08))
             self._full_x_bounds = (-x_lim, x_lim)
         else:
-            x_lim = max(115.0, min(205.0, peak_abs * 1.08))
+            x_lim = max(115.0, min(820.0, peak_abs * 1.08))
             self._full_x_bounds = (0.0, x_lim)
 
         d0 = float(depth_mm[0])

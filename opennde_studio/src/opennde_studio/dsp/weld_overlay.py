@@ -15,6 +15,7 @@ class WeldOverlayGeometry:
 
     thickness_mm: float
     weld_center_v_mm: float
+    specimen_label: str = "Plate"
     skip_depths_mm: list[float] = field(default_factory=list)  # [T, 2T, 3T]
     bevel_polylines_leg1: list[tuple[np.ndarray, np.ndarray]] = field(default_factory=list)
     bevel_polylines_leg2: list[tuple[np.ndarray, np.ndarray]] = field(default_factory=list)
@@ -32,25 +33,35 @@ def compute_weld_overlay(
     if thickness_mm <= 0.0:
         thickness_mm = 25.0
 
+    spec_label = "Plate"
+    if specimen is not None:
+        if specimen.geometry_type == "pipeGeometry":
+            if specimen.outer_radius and specimen.outer_radius > 0:
+                spec_label = f"Pipe OD={specimen.outer_radius * 2000.0:.1f} mm,"
+            else:
+                spec_label = "Pipe"
+        elif specimen.geometry_type == "barGeometry":
+            spec_label = "Bar"
+
     skip_depths = [k * thickness_mm for k in (1, 2, 3, 4) if k * thickness_mm <= max_depth_mm * 1.05]
 
     if specimen is None or specimen.weld is None:
         return WeldOverlayGeometry(
             thickness_mm=thickness_mm,
             weld_center_v_mm=0.0,
+            specimen_label=spec_label,
             skip_depths_mm=skip_depths,
         )
 
     weld: WeldGeometryInfo = specimen.weld
-    cx = weld.offset * 1000.0
+    cx = 0.0  # NDE weld coordinate frame places weld centerline at V = 0
     t_mm = thickness_mm
     land_h = min(weld.land_height * 1000.0, t_mm * 0.4)
-    default_half_gap = min(1.5, max(0.4, t_mm * 0.25))
-    root_gap_half = (
-        max(0.4, (weld.lower_cap_width * 1000.0) * 0.25)
-        if weld.lower_cap_width > 0
-        else default_half_gap
-    )
+    # In OmniScan/Evident weldGeometry, `offset` specifies the root opening (gap) at the weld root.
+    if weld.offset > 0.0:
+        root_gap_half = min(max(0.3, weld.offset * 500.0), max(1.5, t_mm * 0.35))
+    else:
+        root_gap_half = min(1.5, max(0.4, t_mm * 0.2))
 
     # Build right half-profile from bottom (w = T) up to top surface (w = 0)
     right_v: list[float] = []
@@ -152,6 +163,7 @@ def compute_weld_overlay(
     return WeldOverlayGeometry(
         thickness_mm=t_mm,
         weld_center_v_mm=cx,
+        specimen_label=spec_label,
         skip_depths_mm=skip_depths,
         bevel_polylines_leg1=leg1_lines,
         bevel_polylines_leg2=leg2_lines,

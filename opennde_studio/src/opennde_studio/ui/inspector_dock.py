@@ -107,12 +107,12 @@ class SetupInspectorWidget(QWidget):
             if s.weld:
                 w = s.weld
                 self._add_kv(spec_node, "Biên dạng mối hàn", f"{w.bevel_shape}-Bevel ({w.symmetry})")
-                if w.weld_angle > 0.0:
-                    ang_txt = f"{w.weld_angle:.1f}°"
-                elif w.hot_pass_angle and w.hot_pass_height > 0.0:
+                if w.hot_pass_angle and w.hot_pass_height > 0.0:
                     ang_txt = f"{w.hot_pass_angle:.1f}° (HotPass)"
                 elif w.root_angle and w.root_height > 0.0:
                     ang_txt = f"{w.root_angle:.1f}° (Root)"
+                elif w.weld_angle > 0.0:
+                    ang_txt = f"{w.weld_angle:.1f}°"
                 else:
                     ang_txt = f"{w.weld_angle:.1f}°"
                 self._add_kv(spec_node, "Góc vát", ang_txt)
@@ -182,10 +182,15 @@ class SetupInspectorWidget(QWidget):
 
         # Raw JSON summary (trim huge beam arrays for crisp editor speed)
         compact_setup = _compact_json_preview(doc.raw_setup)
+        setup_hdr = (
+            "=== /Domain/Setup (NDE v3.x — Tóm tắt) ==="
+            if doc.is_legacy_v3
+            else "=== /Public/Setup (Tóm tắt) ==="
+        )
         raw_text = (
             "=== /Properties ===\n"
             + json.dumps(doc.raw_properties, indent=2, ensure_ascii=False)
-            + "\n\n=== /Public/Setup (Tóm tắt) ===\n"
+            + f"\n\n{setup_hdr}\n"
             + json.dumps(compact_setup, indent=2, ensure_ascii=False)
         )
         self.json_edit.setPlainText(raw_text)

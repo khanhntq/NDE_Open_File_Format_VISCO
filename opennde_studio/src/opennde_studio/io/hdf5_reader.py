@@ -10,7 +10,7 @@ from typing import Any
 import h5py
 import numpy as np
 
-from opennde_studio.io.schema_upgrader import Nde44Upgrader
+from opennde_studio.io.schema_upgrader import Nde44Upgrader, normalize_rfc3339
 from opennde_studio.io.validator import NdeSchemaValidator
 from opennde_studio.models import (
     BeamInfo,
@@ -261,13 +261,16 @@ class NdeFileReader:
             raw_properties, raw_setup, h5_file=h5_file, detected_version=detected_version
         )
 
+        # Normalize legacy v3.x setup structure in-memory (keeping actual HDF5 /Domain/DataGroups paths)
+        parsed_setup = Nde44Upgrader.normalize_v3_for_reading(raw_setup)
+
         # Build typed domain models
         props_info = self._parse_properties(raw_properties, detected_version)
-        groups = self._parse_groups(raw_setup, h5_file)
-        specimens = self._parse_specimens(raw_setup)
-        probes = self._parse_probes(raw_setup)
-        wedges = self._parse_wedges(raw_setup)
-        data_mappings = self._parse_data_mappings(raw_setup)
+        groups = self._parse_groups(parsed_setup, h5_file)
+        specimens = self._parse_specimens(parsed_setup)
+        probes = self._parse_probes(parsed_setup)
+        wedges = self._parse_wedges(parsed_setup)
+        data_mappings = self._parse_data_mappings(parsed_setup)
 
         return NdeDocument(
             file_path=self.file_path,
@@ -277,14 +280,14 @@ class NdeFileReader:
             has_private_group=has_private,
             private_root_name=private_root,
             properties=props_info,
-            scenario=str(raw_setup.get("scenario", "General Mapping")),
+            scenario=str(parsed_setup.get("scenario", "General Mapping")),
             groups=groups,
             specimens=specimens,
             probes=probes,
             wedges=wedges,
             data_mappings=data_mappings,
-            acquisition_units=list(raw_setup.get("acquisitionUnits", [])),
-            motion_devices=list(raw_setup.get("motionDevices", [])),
+            acquisition_units=list(parsed_setup.get("acquisitionUnits", [])),
+            motion_devices=list(parsed_setup.get("motionDevices", [])),
             raw_properties=raw_properties,
             raw_setup=raw_setup,
             validation=validation,
@@ -292,18 +295,42 @@ class NdeFileReader:
 
     @staticmethod
     def _extract_v3_properties(h5_file: h5py.File, raw_setup: dict[str, Any]) -> dict[str, Any]:
-        attrs = dict(h5_file.attrs)
-        ver = str(raw_setup.get("version", attrs.get("formatVersion", "3.3.0")))
-        cdate = attrs.get("creationDate", "2024-01-01T00:00:00Z")
-        if isinstance(cdate, bytes):
-            cdate = cdate.decode("utf-8")
+        def _attr_str(*keys: str, default: str = "") -> str:
+            for k in keys:
+                if k in h5_file.attrs:
+                    val = h5_file.attrs[k]
+                    if isinstance(val, bytes):
+                        return val.decode("utf-8", errors="replace").strip()
+                    if isinstance(val, np.ndarray):
+                        item = val.item()
+                        return item.decode("utf-8", errors="replace").strip() if isinstance(item, bytes) else str(item).strip()
+                    return str(val).strip()
+            return default
+
+        ver = str(raw_setup.get("version") or _attr_str("Format version", "formatVersion", default="3.3.0"))
+        orig_ver = _attr_str("Original Format version", "creationFormatVersion", default=ver)
+        cdate = normalize_rfc3339(_attr_str("Date created", "creationDate", default="2024-01-01T00:00:00Z"))
+        mdate = _attr_str("Date modified", "modificationDate", default="")
+
+        file_obj: dict[str, Any] = {
+            "createdByAppName": _attr_str("Original Application name", "Application name", "createdByAppName", default="MXU"),
+            "createdByAppVersion": _attr_str("Original Application version", "Application version", "createdByAppVersion"),
+            "createdByAppCompany": _attr_str("Original Company name", "Company name", "createdByAppCompany"),
+            "creationDate": cdate,
+            "creationFormatVersion": orig_ver,
+            "modifiedByAppName": _attr_str("Application name", "modifiedByAppName"),
+            "modifiedByAppVersion": _attr_str("Application version", "modifiedByAppVersion"),
+            "modifiedByAppCompany": _attr_str("Company name", "modifiedByAppCompany"),
+            "formatVersion": ver,
+            "notice": _attr_str("Notice", "notice"),
+        }
+        if mdate:
+            file_obj["modificationDate"] = normalize_rfc3339(mdate)
+        file_obj = {k: v for k, v in file_obj.items() if isinstance(v, str) and len(v) > 0}
+
         return {
             "$schema": f"./Properties-Schema-{ver}.json",
-            "file": {
-                "createdByAppName": str(attrs.get("createdByAppName", "MXU")),
-                "creationDate": str(cdate),
-                "formatVersion": ver,
-            },
+            "file": file_obj,
             "methods": ["UT"],
         }
 
@@ -722,6 +749,7 @@ def _parse_gates_list(raw_gates: list[dict[str, Any]]) -> list[GateInfo]:
                 length=float(g.get("length", 0.0)),
                 starts=[float(x) for x in g.get("starts", [])],
                 lengths=[float(x) for x in g.get("lengths", [])],
+                produce_cscan_data=bool(g.get("produceCscanData", False)),
             )
         )
     return out
