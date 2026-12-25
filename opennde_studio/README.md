@@ -7,7 +7,7 @@
 
 **OpenNDE Studio** là phần mềm phân tích dữ liệu kiểm tra không phá hủy (NDT) và **gộp/nối nhiều file dữ liệu quét mối hàn (`.nde`)** cho Windows 10/11 (64-bit), tuân thủ chuẩn mở **NDE Open File Format v4.4.0** với giao diện trực quan lấy cảm hứng từ phong cách phân tích siêu âm công nghiệp hiện đại.
 
-## Tính năng chính (v1.1.0)
+## Tính năng chính (v1.1.1)
 
 - **Thanh tra thông số chuẩn NDE Open File Format (`v3.0` – `v4.4.0`)**: Đọc trực tiếp `/Properties`, `/Public/Setup` (và tự động nhận diện file `3.x` cũ `/Domain/Setup`), quy đổi sang đơn vị thực hành NDT (`mm`, `°`, `MHz`, `m/s`, `dB`, `%`) kèm tab xem JSON gốc và kiểm định Schema `4.4.0`.
 - **4 Khung nhìn Siêu âm Đồng bộ (`A-B-C-S`)**:
@@ -44,7 +44,7 @@ pytest -v
 ```powershell
 cd opennde_studio
 pyinstaller --clean --noconfirm build_windows.spec
-# Tạo bộ cài đặt OpenNDE_Studio_Setup_v1.1.0_x64.exe bằng Inno Setup:
+# Tạo bộ cài đặt OpenNDE_Studio_Setup_v1.1.1_x64.exe bằng Inno Setup:
 iscc installer\opennde_studio.iss
 ```
 

@@ -54,7 +54,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist_release | Out-Null
           Copy-Item dist_installer\*.exe dist_release\
-          $version = if ($env:RELEASE_TAG) { $env:RELEASE_TAG } else { "v1.1.0" }
+          $version = if ($env:RELEASE_TAG) { $env:RELEASE_TAG } else { "v1.1.1" }
           $zipPath = "dist_release\OpenNDE_Studio_${version}_Windows_x64_Portable.zip"
           Compress-Archive -Path "dist\OpenNDE_Studio\*" -DestinationPath $zipPath -Force
           Get-FileHash dist_release\* -Algorithm SHA256 | ForEach-Object {
