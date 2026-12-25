@@ -73,11 +73,11 @@ jobs:
         shell: pwsh
         run: |
           $vi = (Get-Item "dist\OpenNDE_Studio\OpenNDE_Studio.exe").VersionInfo
-          Write-Host "ProductName   : $($vi.ProductName)"
-          Write-Host "CompanyName   : $($vi.CompanyName)"
-          Write-Host "FileVersion   : $($vi.FileVersion)"
-          Write-Host "ProductVersion: $($vi.ProductVersion)"
-          if ($vi.ProductName -ne "OpenNDE Studio") {
+          Write-Host "ProductName   : $($vi.ProductName.Trim())"
+          Write-Host "CompanyName   : $($vi.CompanyName.Trim())"
+          Write-Host "FileVersion   : $($vi.FileVersion.Trim())"
+          Write-Host "ProductVersion: $($vi.ProductVersion.Trim())"
+          if ($vi.ProductName.Trim() -ne "OpenNDE Studio") {
             throw "Unexpected PE ProductName: $($vi.ProductName)"
           }
 
@@ -172,11 +172,11 @@ jobs:
           iscc "/DMyAppVersion=$env:APP_VER" installer\opennde_studio.iss
           $setupExe = "dist_installer\OpenNDE_Studio_Setup_v$($env:APP_VER)_x64.exe"
           $vi = (Get-Item $setupExe).VersionInfo
-          Write-Host "Installer ProductName   : $($vi.ProductName)"
-          Write-Host "Installer CompanyName   : $($vi.CompanyName)"
-          Write-Host "Installer FileVersion   : $($vi.FileVersion)"
-          Write-Host "Installer ProductVersion: $($vi.ProductVersion)"
-          if ($vi.ProductName -ne "OpenNDE Studio") {
+          Write-Host "Installer ProductName   : $($vi.ProductName.Trim())"
+          Write-Host "Installer CompanyName   : $($vi.CompanyName.Trim())"
+          Write-Host "Installer FileVersion   : $($vi.FileVersion.Trim())"
+          Write-Host "Installer ProductVersion: $($vi.ProductVersion.Trim())"
+          if ($vi.ProductName.Trim() -ne "OpenNDE Studio") {
             throw "Unexpected Installer PE ProductName: $($vi.ProductName)"
           }
 
