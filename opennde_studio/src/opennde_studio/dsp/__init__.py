@@ -10,6 +10,7 @@ from .scaling import (
     fold_depth,
     scale_values,
 )
+from .smoothing import anisotropic_diffusion_peak_preserving
 from .sscan_reconstruct import (
     SScanImage,
     SScanReconstructor,
@@ -26,6 +27,7 @@ __all__ = [
     "SScanImage",
     "SScanReconstructor",
     "WeldOverlayGeometry",
+    "anisotropic_diffusion_peak_preserving",
     "apply_gain_offset_raw",
     "composite_sscan_images",
     "compute_bscan_scaled",

@@ -1,4 +1,4 @@
-"""OmniPC-style PAUT S-Scan (Sectorial / End-View) viewport supporting OmniScan Classic white BG & Dual-Sided fans."""
+"""OmniPC-style PAUT S-Scan (Sectorial / Linear End-View) viewport with Video Smooth & VI/EN i18n."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from opennde_studio.dsp.colormaps import get_lut, is_light_palette
+from opennde_studio.dsp.smoothing import anisotropic_diffusion_peak_preserving
 from opennde_studio.dsp.sscan_reconstruct import (
     SScanImage,
     SScanReconstructor,
@@ -15,10 +16,11 @@ from opennde_studio.dsp.sscan_reconstruct import (
     skew_sign_for_angle,
 )
 from opennde_studio.dsp.weld_overlay import WeldOverlayGeometry
+from opennde_studio.i18n import i18n, tr
 
 
 class SScanView(QWidget):
-    """Sectorial/Linear S-Scan fan view with single or dual-sided (90° + 270°) weld bevel overlay."""
+    """Sectorial/Linear S-Scan fan view with peak-preserving Anisotropic Diffusion & weld bevel overlay."""
 
     beam_clicked = Signal(int)
 
@@ -26,8 +28,10 @@ class SScanView(QWidget):
         super().__init__(parent)
         self._reconstructors: list[SScanReconstructor] = []
         self._overlay: WeldOverlayGeometry | None = None
-        self._title_text: str = "S-SCAN (Sectorial End-View)"
+        self._title_text: str = ""
         self._palette_name = "OmniScan Classic (White BG)"
+        self._video_smooth = True
+        self._last_comp_image: SScanImage | None = None
         self._overlay_items: list[pg.GraphicsObject] = []
         self._fan_items: list[pg.GraphicsObject] = []
         self._ray_items: list[pg.PlotDataItem] = []
@@ -35,6 +39,7 @@ class SScanView(QWidget):
         self._full_bounds: tuple[float, float, float, float] | None = None
         self._show_weld_overlay = True
         self._build_ui()
+        i18n.language_changed.connect(self.retranslate_ui)
 
     def _build_ui(self) -> None:
         lay = QVBoxLayout(self)
@@ -45,7 +50,7 @@ class SScanView(QWidget):
         hdr.setStyleSheet("background-color: #101D2E; border-bottom: 1px solid #223854;")
         h_lay = QHBoxLayout(hdr)
         h_lay.setContentsMargins(8, 3, 8, 3)
-        self.title_label = QLabel("S-SCAN (Sectorial End-View)")
+        self.title_label = QLabel(tr("view.sscan_default"))
         self.title_label.setStyleSheet("color: #E2EEF9; font-weight: 700; font-size: 11px;")
         self.info_label = QLabel("")
         self.info_label.setStyleSheet("color: #8CA8C7; font-size: 10px;")
@@ -72,31 +77,47 @@ class SScanView(QWidget):
 
     def _apply_canvas_theme(self, palette_name: str) -> None:
         light = is_light_palette(palette_name)
+        w_lbl = tr("axis.depth_w_mm")
+        v_lbl = tr("axis.index_v_weld")
         if light:
             self.plot.setBackground("#FFFFFF")
-            self.plot.setLabel("left", "Depth W (mm)", color="#1B5E20")
-            self.plot.setLabel("bottom", "Index V — Weld Center = 0 (mm)", color="#4A148C")
+            self.plot.setLabel("left", w_lbl, color="#1B5E20")
+            self.plot.setLabel("bottom", v_lbl, color="#4A148C")
             self.plot.getAxis("left").setPen(pg.mkPen("#2E7D32"))
             self.plot.getAxis("bottom").setPen(pg.mkPen("#5E35B1"))
             self.plot.getAxis("left").setTextPen("#1E293B")
             self.plot.getAxis("bottom").setTextPen("#1E293B")
         else:
             self.plot.setBackground("#000000")
-            self.plot.setLabel("left", "Depth W (mm)", color="#9CE67E")
-            self.plot.setLabel("bottom", "Index V — Weld Center = 0 (mm)", color="#B9A0F8")
+            self.plot.setLabel("left", w_lbl, color="#9CE67E")
+            self.plot.setLabel("bottom", v_lbl, color="#B9A0F8")
             self.plot.getAxis("left").setPen(pg.mkPen("#3DB85C"))
             self.plot.getAxis("bottom").setPen(pg.mkPen("#8C6EE6"))
             self.plot.getAxis("left").setTextPen("#A8E6B8")
             self.plot.getAxis("bottom").setTextPen("#C9B8F8")
         self.img_item.setLookupTable(get_lut(palette_name))
 
+    def retranslate_ui(self, _lang: str = "") -> None:
+        self._apply_canvas_theme(self._palette_name)
+        self._refresh_header()
+
+    def _refresh_header(self) -> None:
+        base_title = self._title_text or tr("view.sscan_default")
+        smooth_tag = tr("view.smooth_tag") if (self._title_text and self._video_smooth) else ""
+        self.title_label.setText(f"{base_title}{smooth_tag}")
+
     def set_palette(self, palette_name: str) -> None:
         self._palette_name = palette_name
         self._apply_canvas_theme(palette_name)
-        # Rebuild overlays with theme-appropriate contrast (dark bevel lines on white vs white on dark)
         if self._reconstructors and self._overlay is not None:
             self._rebuild_overlays()
             self._refresh_rays()
+
+    def set_video_smooth(self, enabled: bool) -> None:
+        self._video_smooth = bool(enabled)
+        self._refresh_header()
+        if self._last_comp_image is not None:
+            self._render_sscan_image(self._last_comp_image)
 
     def set_weld_overlay_visible(self, visible: bool) -> None:
         self._show_weld_overlay = visible
@@ -127,7 +148,7 @@ class SScanView(QWidget):
         self._reconstructors = list(reconstructors)
         self._overlay = overlay
         self._title_text = title_text
-        self.title_label.setText(title_text)
+        self._refresh_header()
         self.info_label.setText(f"{overlay.specimen_label} T={overlay.thickness_mm:.2f} mm")
 
         self._rebuild_overlays()
@@ -233,10 +254,27 @@ class SScanView(QWidget):
     ) -> None:
         self._last_active_beams = list(active_beam_indices)
         if not images:
+            self._last_comp_image = None
             self.img_item.clear()
             return
         comp = composite_sscan_images(images)
-        clean = np.nan_to_num(comp.image, nan=0.0)
+        self._last_comp_image = comp
+        self._render_sscan_image(comp)
+        self._refresh_rays()
+
+    def _render_sscan_image(self, comp: SScanImage) -> None:
+        disp = (
+            anisotropic_diffusion_peak_preserving(
+                comp.image,
+                n_iter=8,
+                kappa=22.0,
+                gamma=0.16,
+                peak_protect_floor=15.0,
+            )
+            if self._video_smooth
+            else comp.image
+        )
+        clean = np.nan_to_num(disp, nan=0.0)
         self.img_item.setImage(clean, autoLevels=False)
         self.img_item.setRect(
             QRectF(
@@ -246,7 +284,6 @@ class SScanView(QWidget):
                 comp.w_max_mm - comp.w_min_mm,
             )
         )
-        self._refresh_rays()
 
     def _on_mouse_clicked(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
@@ -259,15 +296,26 @@ class SScanView(QWidget):
         v_click, w_click = float(pt.x()), float(pt.y())
         if w_click <= 0.5:
             return
-        beams = self._reconstructors[0].beams
+        recon = self._reconstructors[0]
+        beams = recon.beams
         best_idx = 0
         best_err = 1e9
-        for idx, b in enumerate(beams):
-            sign = skew_sign_for_angle(b.skew_angle)
-            v0 = b.v_offset * 1000.0
-            ang_click = float(np.rad2deg(np.arctan2((v_click - v0) * sign, w_click)))
-            err = abs(ang_click - b.refracted_angle)
-            if err < best_err:
-                best_err = err
-                best_idx = idx
+        if getattr(recon, "is_sectorial", True):
+            for idx, b in enumerate(beams):
+                sign = skew_sign_for_angle(b.skew_angle)
+                v0 = b.v_offset * 1000.0
+                ang_click = float(np.rad2deg(np.arctan2((v_click - v0) * sign, w_click)))
+                err = abs(ang_click - b.refracted_angle)
+                if err < best_err:
+                    best_err = err
+                    best_idx = idx
+        else:
+            for idx, b in enumerate(beams):
+                sign = skew_sign_for_angle(b.skew_angle)
+                v0 = recon.beam_exit_v_mm(idx)
+                v_at_w = v0 + sign * w_click * float(np.tan(np.deg2rad(b.refracted_angle)))
+                err = abs(v_click - v_at_w)
+                if err < best_err:
+                    best_err = err
+                    best_idx = idx
         self.beam_clicked.emit(best_idx)

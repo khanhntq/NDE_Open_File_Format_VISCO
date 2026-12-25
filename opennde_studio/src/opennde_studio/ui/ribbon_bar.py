@@ -1,4 +1,4 @@
-"""OmniPC-inspired Top Navigation Bar and Context Ribbon Toolbar."""
+"""OmniPC-inspired Top Navigation Bar and Context Ribbon Toolbar with Video Smooth & VI/EN Language Switcher."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from opennde_studio.dsp.colormaps import PALETTE_REGISTRY
+from opennde_studio.i18n import get_language, i18n, set_language, tr
 
 
 class _RibbonCard(QFrame):
@@ -40,6 +41,9 @@ class _RibbonCard(QFrame):
         lay.addWidget(self._title)
         lay.addWidget(self._value)
 
+    def set_title(self, text: str) -> None:
+        self._title.setText(text)
+
     def set_value(self, text: str) -> None:
         self._value.setText(text)
 
@@ -55,6 +59,7 @@ class OmniPcRibbon(QWidget):
     palette_changed = Signal(str)
     merged_bscan_toggled = Signal(bool)
     weld_overlay_toggled = Signal(bool)
+    video_smooth_toggled = Signal(bool)
     cscan_mode_changed = Signal(str)  # "peak" | "tof"
     inspector_toggled = Signal(bool)
     about_requested = Signal()
@@ -65,7 +70,9 @@ class OmniPcRibbon(QWidget):
         super().__init__(parent)
         self._nav_buttons: dict[str, QPushButton] = {}
         self._suppress_gate_signals = False
+        self._badge_state: tuple[str, bool, bool] | None = None
         self._build_ui()
+        i18n.language_changed.connect(self.retranslate_ui)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -80,10 +87,10 @@ class OmniPcRibbon(QWidget):
         nav_lay.setSpacing(4)
 
         tabs = [
-            ("opennde", "OpenNDE"),
-            ("gates", "Gates"),
-            ("display", "Display"),
-            ("merge", "Merge Files"),
+            ("opennde", tr("tab.opennde")),
+            ("gates", tr("tab.gates")),
+            ("display", tr("tab.display")),
+            ("merge", tr("tab.merge")),
         ]
         for key, label in tabs:
             btn = QPushButton(label)
@@ -95,19 +102,30 @@ class OmniPcRibbon(QWidget):
 
         nav_lay.addStretch(1)
 
-        self.inspector_btn = QPushButton("Inspector")
+        # Bilingual VI / EN selector right on the top bar
+        self.lang_combo = QComboBox()
+        self.lang_combo.setObjectName("LanguageCombo")
+        self.lang_combo.setMinimumWidth(92)
+        self.lang_combo.addItem("Tiếng Việt", "vi")
+        self.lang_combo.addItem("English", "en")
+        self.lang_combo.setCurrentIndex(0 if get_language() == "vi" else 1)
+        self.lang_combo.setToolTip(tr("tooltip.language"))
+        self.lang_combo.currentIndexChanged.connect(self._on_lang_combo_changed)
+        nav_lay.addWidget(self.lang_combo)
+
+        self.inspector_btn = QPushButton(tr("btn.inspector"))
         self.inspector_btn.setCheckable(True)
         self.inspector_btn.setChecked(True)
         self.inspector_btn.toggled.connect(self.inspector_toggled.emit)
         nav_lay.addWidget(self.inspector_btn)
 
-        self.about_btn = QPushButton("About / VISCO")
+        self.about_btn = QPushButton(tr("btn.about"))
         self.about_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.about_btn.setToolTip("Thông tin VISCO (visco.com.vn), bản quyền MIT gốc từ Evident & giấy phép mã nguồn mở")
+        self.about_btn.setToolTip(tr("tooltip.about"))
         self.about_btn.clicked.connect(self.about_requested.emit)
         nav_lay.addWidget(self.about_btn)
 
-        self.badge_label = QLabel("No File Loaded")
+        self.badge_label = QLabel(tr("badge.no_file"))
         self.badge_label.setProperty("class", "BadgeWarn")
         self.badge_label.setStyleSheet(
             "background-color: #24364E; color: #BFD2E8; border: 1px solid #355075; "
@@ -143,30 +161,29 @@ class OmniPcRibbon(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
 
-        open_btn = QPushButton("Open .nde")
-        open_btn.setObjectName("PrimaryAction")
-        open_btn.setMinimumHeight(42)
-        open_btn.clicked.connect(self.open_file_requested.emit)
-        lay.addWidget(open_btn)
+        self.open_btn = QPushButton(tr("btn.open_nde"))
+        self.open_btn.setObjectName("PrimaryAction")
+        self.open_btn.setMinimumHeight(42)
+        self.open_btn.clicked.connect(self.open_file_requested.emit)
+        lay.addWidget(self.open_btn)
 
-        demo_btn = QPushButton("Load Demo Weld")
-        demo_btn.setMinimumHeight(42)
-        demo_btn.clicked.connect(self.load_demo_requested.emit)
-        lay.addWidget(demo_btn)
+        self.demo_btn = QPushButton(tr("btn.load_demo"))
+        self.demo_btn.setMinimumHeight(42)
+        self.demo_btn.clicked.connect(self.load_demo_requested.emit)
+        lay.addWidget(self.demo_btn)
 
-        merge_btn = QPushButton("Merge Scans")
-        merge_btn.setMinimumHeight(42)
-        merge_btn.clicked.connect(lambda: self._on_tab_clicked("merge"))
-        lay.addWidget(merge_btn)
+        self.merge_btn = QPushButton(tr("btn.merge_scans"))
+        self.merge_btn.setMinimumHeight(42)
+        self.merge_btn.clicked.connect(lambda: self._on_tab_clicked("merge"))
+        lay.addWidget(self.merge_btn)
 
-        self.card_gain = _RibbonCard("GAIN", "-- dB")
-        self.card_scan = _RibbonCard("SCAN POS", "0.0 mm")
-        self.card_angle = _RibbonCard("ANGLE", "-- °")
+        self.card_gain = _RibbonCard(tr("card.gain"), "-- dB")
+        self.card_scan = _RibbonCard(tr("card.scan_pos"), "0.0 mm")
+        self.card_angle = _RibbonCard(tr("card.angle"), "-- °")
         lay.addWidget(self.card_gain)
         lay.addWidget(self.card_scan)
         lay.addWidget(self.card_angle)
 
-        # Layout & Group selector box
         lg_frame = QFrame()
         lg_frame.setStyleSheet(
             "QFrame { background-color: #172840; border: 1px solid #294366; border-radius: 5px; }"
@@ -177,33 +194,33 @@ class OmniPcRibbon(QWidget):
 
         l_col = QVBoxLayout()
         l_col.setSpacing(2)
-        l_lbl = QLabel("LAYOUT")
-        l_lbl.setStyleSheet("color: #8CA6C5; font-size: 10px; font-weight: 600; border: none;")
+        self.layout_lbl = QLabel(tr("lbl.layout"))
+        self.layout_lbl.setStyleSheet("color: #8CA6C5; font-size: 10px; font-weight: 600; border: none;")
         self.layout_combo = QComboBox()
         self.layout_combo.addItems(["A-B-C-S", "A-C-S", "B-S-A", "C-Scan"])
         self.layout_combo.currentTextChanged.connect(self.layout_changed.emit)
-        l_col.addWidget(l_lbl)
+        l_col.addWidget(self.layout_lbl)
         l_col.addWidget(self.layout_combo)
         lg_lay.addLayout(l_col)
 
         g_col = QVBoxLayout()
         g_col.setSpacing(2)
-        g_lbl = QLabel("GROUP")
-        g_lbl.setStyleSheet("color: #8CA6C5; font-size: 10px; font-weight: 600; border: none;")
+        self.group_lbl = QLabel(tr("lbl.group"))
+        self.group_lbl.setStyleSheet("color: #8CA6C5; font-size: 10px; font-weight: 600; border: none;")
         self.group_combo = QComboBox()
         self.group_combo.setMinimumWidth(140)
         self.group_combo.currentIndexChanged.connect(self.group_changed.emit)
-        g_col.addWidget(g_lbl)
+        g_col.addWidget(self.group_lbl)
         g_col.addWidget(self.group_combo)
         lg_lay.addLayout(g_col)
 
         lay.addWidget(lg_frame)
 
-        reset_zoom_btn = QPushButton("Reset Zoom")
-        reset_zoom_btn.setMinimumHeight(42)
-        reset_zoom_btn.setToolTip("Đưa khung nhìn A-Scan, B-Scan, C-Scan và S-Scan về tỷ lệ hiển thị đầy đủ (100%)")
-        reset_zoom_btn.clicked.connect(self.reset_zoom_requested.emit)
-        lay.addWidget(reset_zoom_btn)
+        self.reset_zoom_btn = QPushButton(tr("btn.reset_zoom"))
+        self.reset_zoom_btn.setMinimumHeight(42)
+        self.reset_zoom_btn.setToolTip(tr("tooltip.reset_zoom"))
+        self.reset_zoom_btn.clicked.connect(self.reset_zoom_requested.emit)
+        lay.addWidget(self.reset_zoom_btn)
 
         lay.addStretch(1)
         return w
@@ -214,11 +231,12 @@ class OmniPcRibbon(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
 
-        lbl = QLabel("GATE A (C-Scan Extraction):")
-        lbl.setStyleSheet("color: #FF6B6B; font-weight: 700;")
-        lay.addWidget(lbl)
+        self.gate_a_lbl = QLabel(tr("lbl.gate_a_extract"))
+        self.gate_a_lbl.setStyleSheet("color: #FF6B6B; font-weight: 700;")
+        lay.addWidget(self.gate_a_lbl)
 
-        lay.addWidget(QLabel("Start (µs):"))
+        self.gate_start_lbl = QLabel(tr("lbl.start_us"))
+        lay.addWidget(self.gate_start_lbl)
         self.gate_start_spin = QDoubleSpinBox()
         self.gate_start_spin.setRange(0.0, 500.0)
         self.gate_start_spin.setDecimals(2)
@@ -227,7 +245,8 @@ class OmniPcRibbon(QWidget):
         self.gate_start_spin.valueChanged.connect(self._emit_gate_a)
         lay.addWidget(self.gate_start_spin)
 
-        lay.addWidget(QLabel("Length (µs):"))
+        self.gate_len_lbl = QLabel(tr("lbl.length_us"))
+        lay.addWidget(self.gate_len_lbl)
         self.gate_len_spin = QDoubleSpinBox()
         self.gate_len_spin.setRange(0.5, 500.0)
         self.gate_len_spin.setDecimals(2)
@@ -236,7 +255,8 @@ class OmniPcRibbon(QWidget):
         self.gate_len_spin.valueChanged.connect(self._emit_gate_a)
         lay.addWidget(self.gate_len_spin)
 
-        lay.addWidget(QLabel("Threshold (%):"))
+        self.gate_thresh_lbl = QLabel(tr("lbl.threshold_pct"))
+        lay.addWidget(self.gate_thresh_lbl)
         self.gate_thresh_spin = QDoubleSpinBox()
         self.gate_thresh_spin.setRange(1.0, 100.0)
         self.gate_thresh_spin.setDecimals(1)
@@ -245,10 +265,11 @@ class OmniPcRibbon(QWidget):
         self.gate_thresh_spin.valueChanged.connect(self._emit_gate_a)
         lay.addWidget(self.gate_thresh_spin)
 
-        lay.addWidget(QLabel("C-Scan Mode:"))
+        self.cscan_mode_lbl = QLabel(tr("lbl.cscan_mode"))
+        lay.addWidget(self.cscan_mode_lbl)
         self.cscan_mode_combo = QComboBox()
-        self.cscan_mode_combo.addItem("Peak Amplitude (%)", "peak")
-        self.cscan_mode_combo.addItem("Time of Flight (µs)", "tof")
+        self.cscan_mode_combo.addItem(tr("cscan_mode.peak"), "peak")
+        self.cscan_mode_combo.addItem(tr("cscan_mode.tof"), "tof")
         self.cscan_mode_combo.currentIndexChanged.connect(
             lambda idx: self.cscan_mode_changed.emit(self.cscan_mode_combo.itemData(idx))
         )
@@ -262,27 +283,35 @@ class OmniPcRibbon(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
 
-        lay.addWidget(QLabel("Palette:"))
+        self.palette_lbl = QLabel(tr("lbl.palette"))
+        lay.addWidget(self.palette_lbl)
         self.palette_combo = QComboBox()
         self.palette_combo.addItems(list(PALETTE_REGISTRY.keys()))
         self.palette_combo.currentTextChanged.connect(self.palette_changed.emit)
         lay.addWidget(self.palette_combo)
 
-        self.merged_bscan_btn = QPushButton("Merged B-Scan: ON")
+        self.video_smooth_btn = QPushButton(tr("btn.video_smooth_on"))
+        self.video_smooth_btn.setCheckable(True)
+        self.video_smooth_btn.setChecked(True)
+        self.video_smooth_btn.setToolTip(tr("tooltip.video_smooth"))
+        self.video_smooth_btn.toggled.connect(self._on_video_smooth_toggled)
+        lay.addWidget(self.video_smooth_btn)
+
+        self.merged_bscan_btn = QPushButton(tr("btn.merged_bscan_on"))
         self.merged_bscan_btn.setCheckable(True)
         self.merged_bscan_btn.setChecked(True)
         self.merged_bscan_btn.toggled.connect(self._on_merged_bscan_toggled)
         lay.addWidget(self.merged_bscan_btn)
 
-        self.weld_overlay_btn = QPushButton("Weld Bevel Overlay: ON")
+        self.weld_overlay_btn = QPushButton(tr("btn.weld_overlay_on"))
         self.weld_overlay_btn.setCheckable(True)
         self.weld_overlay_btn.setChecked(True)
         self.weld_overlay_btn.toggled.connect(self._on_weld_overlay_toggled)
         lay.addWidget(self.weld_overlay_btn)
 
-        reset_btn2 = QPushButton("Reset Zoom (A/B/C/S)")
-        reset_btn2.clicked.connect(self.reset_zoom_requested.emit)
-        lay.addWidget(reset_btn2)
+        self.reset_zoom_btn2 = QPushButton(tr("btn.reset_zoom_all"))
+        self.reset_zoom_btn2.clicked.connect(self.reset_zoom_requested.emit)
+        lay.addWidget(self.reset_zoom_btn2)
 
         lay.addStretch(1)
         return w
@@ -293,18 +322,78 @@ class OmniPcRibbon(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
 
-        info = QLabel(
-            "Weld File Merge Workspace — Gộp nhiều file quét 2 phía (Skew 90°/270°) hoặc nối tiếp (Scan Offset, Đảo chiều) "
-            "và xuất chuẩn mở NDE Open File Format v4.4.0."
-        )
-        info.setStyleSheet("color: #A8C9ED; font-weight: 600;")
-        lay.addWidget(info)
+        self.merge_info_lbl = QLabel(tr("lbl.merge_banner"))
+        self.merge_info_lbl.setStyleSheet("color: #A8C9ED; font-weight: 600;")
+        lay.addWidget(self.merge_info_lbl)
 
-        back_btn = QPushButton("← Quay về Phân tích A-B-C-S")
-        back_btn.clicked.connect(lambda: self._on_tab_clicked("opennde"))
-        lay.addWidget(back_btn)
+        self.back_analysis_btn = QPushButton(tr("btn.back_analysis"))
+        self.back_analysis_btn.clicked.connect(lambda: self._on_tab_clicked("opennde"))
+        lay.addWidget(self.back_analysis_btn)
         lay.addStretch(1)
         return w
+
+    # ------------------------------------------------------------------
+    # Bilingual Retranslation
+    # ------------------------------------------------------------------
+
+    def _on_lang_combo_changed(self, idx: int) -> None:
+        code = self.lang_combo.itemData(idx)
+        if code:
+            set_language(str(code))
+
+    def retranslate_ui(self, lang: str = "") -> None:
+        target = lang or get_language()
+        self.lang_combo.blockSignals(True)
+        self.lang_combo.setCurrentIndex(0 if target == "vi" else 1)
+        self.lang_combo.blockSignals(False)
+        self.lang_combo.setToolTip(tr("tooltip.language"))
+
+        for key in ("opennde", "gates", "display", "merge"):
+            self._nav_buttons[key].setText(tr(f"tab.{key}"))
+
+        self.inspector_btn.setText(tr("btn.inspector"))
+        self.about_btn.setText(tr("btn.about"))
+        self.about_btn.setToolTip(tr("tooltip.about"))
+
+        if self._badge_state is None:
+            self.badge_label.setText(tr("badge.no_file"))
+        else:
+            self.set_validation_badge(*self._badge_state)
+
+        self.open_btn.setText(tr("btn.open_nde"))
+        self.demo_btn.setText(tr("btn.load_demo"))
+        self.merge_btn.setText(tr("btn.merge_scans"))
+        self.card_gain.set_title(tr("card.gain"))
+        self.card_scan.set_title(tr("card.scan_pos"))
+        self.card_angle.set_title(tr("card.angle"))
+        self.layout_lbl.setText(tr("lbl.layout"))
+        self.group_lbl.setText(tr("lbl.group"))
+        self.reset_zoom_btn.setText(tr("btn.reset_zoom"))
+        self.reset_zoom_btn.setToolTip(tr("tooltip.reset_zoom"))
+
+        self.gate_a_lbl.setText(tr("lbl.gate_a_extract"))
+        self.gate_start_lbl.setText(tr("lbl.start_us"))
+        self.gate_len_lbl.setText(tr("lbl.length_us"))
+        self.gate_thresh_lbl.setText(tr("lbl.threshold_pct"))
+        self.cscan_mode_lbl.setText(tr("lbl.cscan_mode"))
+        self.cscan_mode_combo.setItemText(0, tr("cscan_mode.peak"))
+        self.cscan_mode_combo.setItemText(1, tr("cscan_mode.tof"))
+
+        self.palette_lbl.setText(tr("lbl.palette"))
+        self.video_smooth_btn.setText(
+            tr("btn.video_smooth_on") if self.video_smooth_btn.isChecked() else tr("btn.video_smooth_off")
+        )
+        self.video_smooth_btn.setToolTip(tr("tooltip.video_smooth"))
+        self.merged_bscan_btn.setText(
+            tr("btn.merged_bscan_on") if self.merged_bscan_btn.isChecked() else tr("btn.merged_bscan_off")
+        )
+        self.weld_overlay_btn.setText(
+            tr("btn.weld_overlay_on") if self.weld_overlay_btn.isChecked() else tr("btn.weld_overlay_off")
+        )
+        self.reset_zoom_btn2.setText(tr("btn.reset_zoom_all"))
+
+        self.merge_info_lbl.setText(tr("lbl.merge_banner"))
+        self.back_analysis_btn.setText(tr("btn.back_analysis"))
 
     # ------------------------------------------------------------------
     # Handlers & Public Updaters
@@ -336,12 +425,16 @@ class OmniPcRibbon(QWidget):
                 self.gate_thresh_spin.value(),
             )
 
+    def _on_video_smooth_toggled(self, checked: bool) -> None:
+        self.video_smooth_btn.setText(tr("btn.video_smooth_on") if checked else tr("btn.video_smooth_off"))
+        self.video_smooth_toggled.emit(checked)
+
     def _on_merged_bscan_toggled(self, checked: bool) -> None:
-        self.merged_bscan_btn.setText(f"Merged B-Scan: {'ON' if checked else 'OFF'}")
+        self.merged_bscan_btn.setText(tr("btn.merged_bscan_on") if checked else tr("btn.merged_bscan_off"))
         self.merged_bscan_toggled.emit(checked)
 
     def _on_weld_overlay_toggled(self, checked: bool) -> None:
-        self.weld_overlay_btn.setText(f"Weld Bevel Overlay: {'ON' if checked else 'OFF'}")
+        self.weld_overlay_btn.setText(tr("btn.weld_overlay_on") if checked else tr("btn.weld_overlay_off"))
         self.weld_overlay_toggled.emit(checked)
 
     def set_groups(self, group_names: list[str]) -> None:
@@ -358,15 +451,16 @@ class OmniPcRibbon(QWidget):
         self._suppress_gate_signals = False
 
     def set_validation_badge(self, version: str, is_valid_44: bool, has_private: bool) -> None:
+        self._badge_state = (version, is_valid_44, has_private)
         priv_txt = " | /Private" if has_private else ""
         if is_valid_44:
-            self.badge_label.setText(f"NDE {version} Valid{priv_txt}")
+            self.badge_label.setText(tr("badge.valid", ver=version, priv=priv_txt))
             self.badge_label.setStyleSheet(
                 "background-color: #137333; color: #E8F8EE; border: 1px solid #27A854; "
                 "border-radius: 4px; padding: 3px 10px; font-weight: 700; font-size: 11px;"
             )
         else:
-            self.badge_label.setText(f"NDE {version} (Upgradeable → 4.4.0){priv_txt}")
+            self.badge_label.setText(tr("badge.upgradeable", ver=version, priv=priv_txt))
             self.badge_label.setStyleSheet(
                 "background-color: #7A4B00; color: #FFF4DF; border: 1px solid #F5A623; "
                 "border-radius: 4px; padding: 3px 10px; font-weight: 700; font-size: 11px;"

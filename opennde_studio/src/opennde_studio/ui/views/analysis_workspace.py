@@ -17,6 +17,7 @@ from opennde_studio.dsp import (
     scale_values,
     skew_sign_for_angle,
 )
+from opennde_studio.i18n import i18n, tr
 from opennde_studio.io.hdf5_reader import NdeFileReader
 from opennde_studio.models import GateInfo, GroupInfo, NdeDocument
 from opennde_studio.ui.views.ascan_view import AScanView
@@ -55,9 +56,11 @@ class AnalysisWorkspace(QWidget):
         self._syncing_splitters = False
         self._syncing_zoom = False
         self._last_sscan_target_range: tuple[tuple[float, float], tuple[float, float]] | None = None
+        self._last_status_kwargs: dict[str, object] | None = None
 
         self._build_ui()
         self._wire_linked_zoom()
+        i18n.language_changed.connect(self._reemit_status_message)
 
     def _build_ui(self) -> None:
         lay = QVBoxLayout(self)
@@ -177,9 +180,22 @@ class AnalysisWorkspace(QWidget):
             self._syncing_zoom = False
 
     def _on_cscan_y_zoomed(self, _vb, y_range: tuple[float, float]) -> None:
-        if self._syncing_zoom or not self._reconstructors:
+        if self._syncing_zoom or not self._reconstructors or self._cscan is None:
             return
-        if self._cscan is None or self._cscan.secondary_label != "Beam Angle (°)":
+        kind = self._cscan.secondary_axis_kind
+        if kind == "v_mm":
+            # Linear PAUT: C-Scan Y (Index V mm) maps 1:1 to S-Scan X (Index V mm)
+            v_lo, v_hi = float(min(y_range)), float(max(y_range))
+            if v_hi - v_lo <= 1e-6:
+                return
+            self._syncing_zoom = True
+            try:
+                self.sscan_view.plot.setXRange(v_lo, v_hi, padding=0.02)
+                self._last_sscan_target_range = self._snapshot_sscan_target_range()
+            finally:
+                self._syncing_zoom = False
+            return
+        if kind != "angle":
             return
         ang_lo, ang_hi = float(min(y_range)), float(max(y_range))
         bounds = self._sscan_bounds_for_angle_band(ang_lo, ang_hi)
@@ -310,12 +326,20 @@ class AnalysisWorkspace(QWidget):
         return (v_lo, v_hi, w_lo, w_hi)
 
     def _sync_cscan_y_from_sscan_view(self) -> None:
-        """Sync C-Scan Beam Angle Y-range to beams intersecting the current visible S-Scan (V, W) box."""
-        if self._cscan is None or self._cscan.secondary_label != "Beam Angle (°)" or not self._reconstructors:
+        """Sync C-Scan Y-range (Beam Angle for Sectorial or Index V for Linear) from current S-Scan box."""
+        if self._cscan is None or not self._reconstructors:
             return
         tr = self._snapshot_sscan_target_range()
         vx0, vx1 = float(min(tr[0])), float(max(tr[0]))
         wy0, wy1 = float(min(tr[1])), float(max(tr[1]))
+
+        if self._cscan.secondary_axis_kind == "v_mm":
+            if vx1 - vx0 >= 0.5:
+                self.cscan_view.plot.setYRange(vx0, vx1, padding=0.02)
+            return
+
+        if self._cscan.secondary_axis_kind != "angle":
+            return
 
         visible_angles: list[float] = []
         for recon in self._reconstructors:
@@ -329,7 +353,6 @@ class AnalysisWorkspace(QWidget):
                 t_max = t_min + (recon.n_samples - 1) * recon.us_res_s
                 r_min = max(0.0, 0.5 * b.velocity * t_min * 1000.0)
                 r_max = max(r_min + 1.0, 0.5 * b.velocity * t_max * 1000.0)
-                # Sample 12 points along the beam segment and check if any falls in the visible S-Scan box
                 rs = np.linspace(r_min, r_max, 12)
                 vs = v0 + sign * rs * float(np.sin(ang_r))
                 ws = rs * float(np.cos(ang_r))
@@ -347,19 +370,27 @@ class AnalysisWorkspace(QWidget):
 
     @staticmethod
     def find_dual_sided_paut_groups(doc: NdeDocument) -> list[GroupInfo]:
-        """Return PAUT groups with distinct skew angles if this file contains dual-sided scans."""
-        paut_groups: list[tuple[float, GroupInfo]] = []
+        """Return complementary opposite-skew PAUT groups (e.g. 90° & 270°) if present."""
+        paut_groups: list[tuple[float, int, GroupInfo]] = []
         for g in doc.groups:
             ds = g.primary_ascan_dataset
             if ds and ds.beam_dimension and ds.beam_dimension.beams:
                 skew = ds.beam_dimension.beams[0].skew_angle % 360.0
-                paut_groups.append((skew, g))
+                paut_groups.append((skew, len(ds.beam_dimension.beams), g))
         if len(paut_groups) < 2:
             return []
-        distinct_skews = {round(sk, 1) for sk, _ in paut_groups}
-        if len(distinct_skews) < 2:
-            return []
-        return [g for _, g in paut_groups]
+        # Require opposite skews (~180° apart) with compatible beam count so Linear 0° + Sectorial 90° aren't merged
+        for i in range(len(paut_groups)):
+            sk_a, nb_a, g_a = paut_groups[i]
+            matched = [g_a]
+            for j in range(i + 1, len(paut_groups)):
+                sk_b, nb_b, g_b = paut_groups[j]
+                diff = abs(((sk_a - sk_b) % 360.0) - 180.0)
+                if diff <= 25.0 and nb_a == nb_b:
+                    matched.append(g_b)
+            if len(matched) >= 2:
+                return matched
+        return []
 
     def set_layout_preset(self, preset: str) -> None:
         if preset == "A-B-C-S":
@@ -402,6 +433,12 @@ class AnalysisWorkspace(QWidget):
             and self._group.primary_ascan_dataset.data_value.unit_min < 0.0
         )
         self.bscan_view.set_palette(palette_name, is_bipolar=is_bip)
+
+    def set_video_smooth(self, enabled: bool) -> None:
+        """Toggle peak-preserving Anisotropic Diffusion on B/C/S-Scan (A-Scan stays 100% raw)."""
+        self.cscan_view.set_video_smooth(enabled)
+        self.bscan_view.set_video_smooth(enabled)
+        self.sscan_view.set_video_smooth(enabled)
 
     def set_merged_bscan(self, merged: bool) -> None:
         self._merged_bscan = merged
@@ -568,8 +605,14 @@ class AnalysisWorkspace(QWidget):
             flat_best = int(np.nanargmax(self._cscan.peak_amp_pct))
             best_s, best_sec = np.unravel_index(flat_best, self._cscan.peak_amp_pct.shape)
             self._scan_idx = int(best_s)
-            if ds and ds.beam_dimension:
-                self._beam_idx = int(best_sec)
+            if self._cscan.sec_to_v_idx is not None and best_sec < self._cscan.sec_to_v_idx.size:
+                self._v_idx = int(self._cscan.sec_to_v_idx[best_sec])
+                if self._cscan.sec_to_beam_idx is not None and best_sec < self._cscan.sec_to_beam_idx.size:
+                    self._beam_idx = int(self._cscan.sec_to_beam_idx[best_sec])
+                else:
+                    self._beam_idx = 0
+            elif ds and ds.beam_dimension:
+                self._beam_idx = int(np.clip(best_sec, 0, max(0, len(ds.beam_dimension.beams) - 1)))
             else:
                 self._beam_idx = 0
                 self._v_idx = int(best_sec)
@@ -633,6 +676,9 @@ class AnalysisWorkspace(QWidget):
                 scan_coords_mm=base.scan_coords_mm,
                 secondary_coords=base.secondary_coords,
                 secondary_label=base.secondary_label,
+                secondary_axis_kind=base.secondary_axis_kind,
+                sec_to_v_idx=base.sec_to_v_idx,
+                sec_to_beam_idx=base.sec_to_beam_idx,
             )
             title_grp = "Dual-Sided Combined (90° + 270°)"
         else:
@@ -673,7 +719,7 @@ class AnalysisWorkspace(QWidget):
                         self._reader, other_g, beam_index=self._beam_idx, v_index=self._v_idx, merged=True
                     )
                     if b2.shape == bscan.shape:
-                        bscan = np.maximum(bscan, b2)
+                        bscan = np.fmax(bscan, b2)
 
         ang = (
             ds.beam_dimension.beams[self._beam_idx].refracted_angle
@@ -837,30 +883,60 @@ class AnalysisWorkspace(QWidget):
             reset_range=reset_range,
         )
 
-        sec_val = (
-            float(self._cscan.secondary_coords[min(self._beam_idx, len(self._cscan.secondary_coords) - 1)])
-            if self._cscan is not None and self._cscan.secondary_coords.size
-            else 0.0
-        )
+        sec_val = 0.0
+        if self._cscan is not None and self._cscan.secondary_coords.size:
+            if self._cscan.sec_to_v_idx is not None:
+                if self._cscan.sec_to_beam_idx is not None:
+                    matches = np.nonzero(
+                        (self._cscan.sec_to_v_idx == self._v_idx)
+                        & (self._cscan.sec_to_beam_idx == self._beam_idx)
+                    )[0]
+                else:
+                    matches = np.nonzero(self._cscan.sec_to_v_idx == self._v_idx)[0]
+                c_i = int(matches[0]) if matches.size else 0
+                sec_val = float(self._cscan.secondary_coords[c_i])
+            elif ds.beam_dimension:
+                sec_val = float(
+                    self._cscan.secondary_coords[min(self._beam_idx, len(self._cscan.secondary_coords) - 1)]
+                )
+            else:
+                sec_val = float(
+                    self._cscan.secondary_coords[min(self._v_idx, len(self._cscan.secondary_coords) - 1)]
+                )
         self.cscan_view.set_cursor(scan_mm, sec_val)
         self.bscan_view.set_scan_position_mm(scan_mm)
 
         proc = active_group.primary_acquisition_process
         self.readout_updated.emit(ro, proc.gain_db if proc else None)
         mode_tag = f"Dual-Sided ({active_group.name})" if len(self._dual_groups) >= 2 else active_group.name
-        self.status_message.emit(
-            f"Frame {self._scan_idx + 1}/{scan_dim.quantity}  |  Scan: {scan_mm:.1f} mm  |  "
-            f"Gate A: {ro.amp_pct:.1f}% @ DA1={ro.da1_mm:.2f} mm  |  Active: {mode_tag}"
-        )
+        self._last_status_kwargs = {
+            "idx": self._scan_idx + 1,
+            "total": scan_dim.quantity,
+            "scan": scan_mm,
+            "amp": ro.amp_pct,
+            "da1": ro.da1_mm,
+            "mode": mode_tag,
+        }
+        self._reemit_status_message()
+
+    def _reemit_status_message(self, _lang: str = "") -> None:
+        if self._last_status_kwargs is not None:
+            self.status_message.emit(tr("status.frame", **self._last_status_kwargs))
 
     def _on_cscan_cursor(self, scan_idx: int, sec_idx: int) -> None:
-        beam_changed = sec_idx != self._beam_idx
+        old_beam = self._beam_idx
+        old_v = self._v_idx
         self._scan_idx = scan_idx
-        if self._group and self._group.primary_ascan_dataset and self._group.primary_ascan_dataset.beam_dimension:
-            self._beam_idx = sec_idx
+        if self._cscan is not None and self._cscan.sec_to_v_idx is not None and sec_idx < self._cscan.sec_to_v_idx.size:
+            self._v_idx = int(self._cscan.sec_to_v_idx[sec_idx])
+            if self._cscan.sec_to_beam_idx is not None and sec_idx < self._cscan.sec_to_beam_idx.size:
+                self._beam_idx = int(self._cscan.sec_to_beam_idx[sec_idx])
+        elif self._group and self._group.primary_ascan_dataset and self._group.primary_ascan_dataset.beam_dimension:
+            n_b = len(self._group.primary_ascan_dataset.beam_dimension.beams)
+            self._beam_idx = int(np.clip(sec_idx, 0, max(0, n_b - 1)))
         else:
             self._v_idx = sec_idx
-        if beam_changed and not self._merged_bscan:
+        if (self._beam_idx != old_beam and not self._merged_bscan) or (self._v_idx != old_v):
             self._refresh_bscan(reset_range=False)
         self._refresh_slice_views(reset_range=False)
 

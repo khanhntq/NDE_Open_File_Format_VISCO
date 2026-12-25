@@ -157,16 +157,16 @@ class SScanReconstructor:
             self.v_min_mm = float(min(v_exits_mm.min(), v_near.min(), v_far.min(), -10.0) - pad_v)
             self.v_max_mm = float(max(v_exits_mm.max(), v_near.max(), v_far.max(), 10.0) + pad_v)
             self.w_min_mm = 0.0
-            self.w_max_mm = float(max(w_far.max() * 1.05, self.thickness_mm * 2.5, 10.0))
+            self.w_max_mm = float(max(w_far.max() * 1.05, 5.0))
 
         v_grid = np.linspace(self.v_min_mm, self.v_max_mm, self.nx, dtype=np.float64)
         w_grid = np.linspace(self.w_min_mm, self.w_max_mm, self.ny, dtype=np.float64)
         VV, WW = np.meshgrid(v_grid, w_grid, indexing="ij")
 
         angle_span = float(angles_deg.max() - angles_deg.min())
-        is_sectorial = n_beams >= 2 and angle_span > 1.0
+        self.is_sectorial = n_beams >= 2 and angle_span > 1.0
 
-        if is_sectorial:
+        if self.is_sectorial:
             order = np.argsort(angles_deg)
             ang_sorted = angles_deg[order]
             v0_sorted = v_exits_mm[order]
@@ -195,30 +195,64 @@ class SScanReconstructor:
             b_hi_s = np.clip(b_lo_s + 1, 0, n_beams - 1)
             wb = np.clip(beam_frac - b_lo_s, 0.0, 1.0).astype(np.float32)
 
-            vel_px = vel_sorted[b_lo_s]
-            t0_px = t0_sorted[b_lo_s]
-            t_px = 2.0 * radius_mm / np.maximum(vel_px, 1.0)
-            s_frac = (t_px - (self.us_offset_s + t0_px)) / max(self.us_res_s, 1e-12)
+            vel_a = vel_sorted[b_lo_s]
+            t0_a = t0_sorted[b_lo_s]
+            t_a = 2.0 * radius_mm / np.maximum(vel_a, 1.0)
+            s_frac_a = (t_a - (self.us_offset_s + t0_a)) / max(self.us_res_s, 1e-12)
 
-            valid &= (s_frac >= 0.0) & (s_frac <= self.n_samples - 1)
-            s_lo = np.clip(np.floor(s_frac).astype(np.int32), 0, self.n_samples - 1)
-            s_hi = np.clip(s_lo + 1, 0, self.n_samples - 1)
-            ws = np.clip(s_frac - s_lo, 0.0, 1.0).astype(np.float32)
+            vel_b = vel_sorted[b_hi_s]
+            t0_b = t0_sorted[b_hi_s]
+            t_b = 2.0 * radius_mm / np.maximum(vel_b, 1.0)
+            s_frac_b = (t_b - (self.us_offset_s + t0_b)) / max(self.us_res_s, 1e-12)
+
+            valid &= (
+                (s_frac_a >= 0.0)
+                & (s_frac_a <= self.n_samples - 1)
+                & (s_frac_b >= 0.0)
+                & (s_frac_b <= self.n_samples - 1)
+            )
+            s0_a = np.clip(np.floor(s_frac_a).astype(np.int32), 0, self.n_samples - 1)
+            s1_a = np.clip(s0_a + 1, 0, self.n_samples - 1)
+            ws_a = np.clip(s_frac_a - s0_a, 0.0, 1.0).astype(np.float32)
+
+            s0_b = np.clip(np.floor(s_frac_b).astype(np.int32), 0, self.n_samples - 1)
+            s1_b = np.clip(s0_b + 1, 0, self.n_samples - 1)
+            ws_b = np.clip(s_frac_b - s0_b, 0.0, 1.0).astype(np.float32)
 
             self._b0 = order[b_lo_s]
             self._b1 = order[b_hi_s]
             self._wb = wb
-            self._s0 = s_lo
-            self._s1 = s_hi
-            self._ws = ws
+            self._s0_a = s0_a
+            self._s1_a = s1_a
+            self._ws_a = ws_a
+            self._s0_b = s0_b
+            self._s1_b = s1_b
+            self._ws_b = ws_b
             self._valid = valid
         else:
-            order = np.argsort(v_exits_mm)
-            v0_sorted = v_exits_mm[order]
+            # Linear PAUT / constant-angle beams: check lateral coordinate (V, or U fallback, or uniform spacing)
+            lat_mm = v_exits_mm.copy()
+            if n_beams >= 2 and float(lat_mm.max() - lat_mm.min()) <= 0.1:
+                u_exits_mm = np.array([b.u_offset * 1000.0 for b in beams], dtype=np.float64)
+                if float(u_exits_mm.max() - u_exits_mm.min()) > 0.1:
+                    lat_mm = u_exits_mm
+                else:
+                    lat_mm = np.arange(n_beams, dtype=np.float64) - 0.5 * (n_beams - 1)
+                if self._explicit_bounds is None:
+                    v_near_l = lat_mm + skew_signs * r_min_mm * np.sin(ang_rad)
+                    v_far_l = lat_mm + skew_signs * r_max_mm * np.sin(ang_rad)
+                    self.v_min_mm = float(min(lat_mm.min(), v_near_l.min(), v_far_l.min(), -10.0) - 5.0)
+                    self.v_max_mm = float(max(lat_mm.max(), v_near_l.max(), v_far_l.max(), 10.0) + 5.0)
+                    v_grid = np.linspace(self.v_min_mm, self.v_max_mm, self.nx, dtype=np.float64)
+                    VV, WW = np.meshgrid(v_grid, w_grid, indexing="ij")
+
+            self._linear_lat_mm = lat_mm
+            order = np.argsort(lat_mm)
+            v0_sorted = lat_mm[order]
+            vel_sorted = velocities_mm_s[order]
+            t0_sorted = t_beam_off[order]
             ang_rad_0 = float(np.deg2rad(angles_deg[0]))
             sign_0 = float(skew_signs[0])
-            vel_0 = float(velocities_mm_s[0])
-            t0_0 = float(t_beam_off[0])
 
             v_proj = VV - sign_0 * WW * np.tan(ang_rad_0)
             if n_beams == 1:
@@ -231,25 +265,43 @@ class SScanReconstructor:
                     left=-1.0,
                     right=-1.0,
                 )
-            radius_mm = WW / max(np.cos(ang_rad_0), 1e-3)
-            t_px = 2.0 * radius_mm / max(vel_0, 1.0)
-            s_frac = (t_px - (self.us_offset_s + t0_0)) / max(self.us_res_s, 1e-12)
+
+            b_lo_s = np.clip(np.floor(beam_frac).astype(np.int32), 0, n_beams - 1)
+            b_hi_s = np.clip(b_lo_s + 1, 0, n_beams - 1)
+            wb = np.clip(beam_frac - b_lo_s, 0.0, 1.0).astype(np.float32)
+
+            # Use independent per-beam velocity & ultrasoundOffset for BOTH bracketing beams b0 and b1!
+            radius_mm = WW / max(abs(np.cos(ang_rad_0)), 1e-3)
+            vel_a = vel_sorted[b_lo_s]
+            t0_a = t0_sorted[b_lo_s]
+            s_frac_a = (2.0 * radius_mm / np.maximum(vel_a, 1.0) - (self.us_offset_s + t0_a)) / max(
+                self.us_res_s, 1e-12
+            )
+
+            vel_b = vel_sorted[b_hi_s]
+            t0_b = t0_sorted[b_hi_s]
+            s_frac_b = (2.0 * radius_mm / np.maximum(vel_b, 1.0) - (self.us_offset_s + t0_b)) / max(
+                self.us_res_s, 1e-12
+            )
 
             valid = (
                 (beam_frac >= 0.0)
                 & (beam_frac <= n_beams - 1)
-                & (s_frac >= 0.0)
-                & (s_frac <= self.n_samples - 1)
+                & (s_frac_a >= 0.0)
+                & (s_frac_a <= self.n_samples - 1)
+                & (s_frac_b >= 0.0)
+                & (s_frac_b <= self.n_samples - 1)
                 & (WW >= 0.0)
             )
-            b_lo_s = np.clip(np.floor(beam_frac).astype(np.int32), 0, n_beams - 1)
-            b_hi_s = np.clip(b_lo_s + 1, 0, n_beams - 1)
             self._b0 = order[b_lo_s]
             self._b1 = order[b_hi_s]
-            self._wb = np.clip(beam_frac - b_lo_s, 0.0, 1.0).astype(np.float32)
-            self._s0 = np.clip(np.floor(s_frac).astype(np.int32), 0, self.n_samples - 1)
-            self._s1 = np.clip(self._s0 + 1, 0, self.n_samples - 1)
-            self._ws = np.clip(s_frac - self._s0, 0.0, 1.0).astype(np.float32)
+            self._wb = wb
+            self._s0_a = np.clip(np.floor(s_frac_a).astype(np.int32), 0, self.n_samples - 1)
+            self._s1_a = np.clip(self._s0_a + 1, 0, self.n_samples - 1)
+            self._ws_a = np.clip(s_frac_a - self._s0_a, 0.0, 1.0).astype(np.float32)
+            self._s0_b = np.clip(np.floor(s_frac_b).astype(np.int32), 0, self.n_samples - 1)
+            self._s1_b = np.clip(self._s0_b + 1, 0, self.n_samples - 1)
+            self._ws_b = np.clip(s_frac_b - self._s0_b, 0.0, 1.0).astype(np.float32)
             self._valid = valid
 
     def reconstruct(self, raw_beam_slice: np.ndarray) -> SScanImage:
@@ -269,13 +321,13 @@ class SScanReconstructor:
         if self.dataset.data_value.unit_min < 0.0:
             scaled = np.abs(scaled)
 
-        v00 = scaled[self._b0, self._s0]
-        v01 = scaled[self._b0, self._s1]
-        v10 = scaled[self._b1, self._s0]
-        v11 = scaled[self._b1, self._s1]
+        v00 = scaled[self._b0, self._s0_a]
+        v01 = scaled[self._b0, self._s1_a]
+        v10 = scaled[self._b1, self._s0_b]
+        v11 = scaled[self._b1, self._s1_b]
 
-        top = (1.0 - self._ws) * v00 + self._ws * v01
-        bot = (1.0 - self._ws) * v10 + self._ws * v11
+        top = (1.0 - self._ws_a) * v00 + self._ws_a * v01
+        bot = (1.0 - self._ws_b) * v10 + self._ws_b * v11
         img = (1.0 - self._wb) * top + self._wb * bot
         img = np.where(self._valid, img, np.nan).astype(np.float32)
 
@@ -287,23 +339,33 @@ class SScanReconstructor:
             w_max_mm=self.w_max_mm,
         )
 
+    def beam_exit_v_mm(self, beam_idx: int) -> float:
+        idx = int(np.clip(beam_idx, 0, len(self.beams) - 1))
+        if not getattr(self, "is_sectorial", True) and hasattr(self, "_linear_lat_mm"):
+            return float(self._linear_lat_mm[idx])
+        return float(self.beams[idx].v_offset * 1000.0)
+
     def beam_ray_polyline_mm(self, beam_idx: int) -> tuple[np.ndarray, np.ndarray]:
-        """Return (v_mm, w_mm) line endpoints for highlighting the active beam angle on S-Scan."""
+        """Return (v_mm, w_mm) line endpoints for highlighting the active beam on S-Scan."""
         if not self._enabled or not self.beams:
             return np.array([]), np.array([])
-        b = self.beams[int(np.clip(beam_idx, 0, len(self.beams) - 1))]
+        idx = int(np.clip(beam_idx, 0, len(self.beams) - 1))
+        b = self.beams[idx]
         sign = skew_sign_for_angle(b.skew_angle)
-        v0 = b.v_offset * 1000.0
+        v0 = self.beam_exit_v_mm(idx)
         ang = np.deg2rad(b.refracted_angle)
         t_max = self.us_offset_s + b.ultrasound_offset + (self.n_samples - 1) * self.us_res_s
         r_max = max(1.0, 0.5 * b.velocity * t_max * 1000.0)
         return np.array([v0, v0 + sign * r_max * np.sin(ang)]), np.array([0.0, r_max * np.cos(ang)])
 
     def fan_boundary_polylines_mm(self) -> list[tuple[np.ndarray, np.ndarray]]:
-        """Return boundary lines (min-angle ray, max-angle ray, far arc) for S-Scan frame overlay."""
+        """Return boundary lines (outer rays & far arc/base) for S-Scan frame overlay."""
         if not self._enabled or len(self.beams) < 2:
             return []
-        order = np.argsort([b.refracted_angle for b in self.beams])
+        if getattr(self, "is_sectorial", True):
+            order = np.argsort([b.refracted_angle for b in self.beams])
+        else:
+            order = np.argsort([self.beam_exit_v_mm(i) for i in range(len(self.beams))])
         first_ray = self.beam_ray_polyline_mm(int(order[0]))
         last_ray = self.beam_ray_polyline_mm(int(order[-1]))
         arc_v: list[float] = []

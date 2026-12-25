@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from opennde_studio import __app_name__, __company__, __nde_target_version__, __version__
 from opennde_studio.dsp.scaling import OmniPcReadout
+from opennde_studio.i18n import i18n, tr
 from opennde_studio.io.hdf5_reader import NdeFileReader
 from opennde_studio.io.sample_generator import generate_multipass_weld_demo
 from opennde_studio.ui.about_dialog import AboutDialog
@@ -48,10 +49,7 @@ class OpenNdeMainWindow(QMainWindow):
         if initial_file is not None and initial_file.is_file():
             self.open_nde_file(initial_file)
         else:
-            self.statusBar().showMessage(
-                "Sẵn sàng — Bấm 'Open .nde' để mở file NDE Open File Format (.nde), 'Load Demo Weld' để xem mẫu mối hàn PAUT+TOFD, "
-                "hoặc chọn tab 'Merge Files' để gộp file (VISCO • visco.com.vn)."
-            )
+            self.statusBar().showMessage(tr("status.ready"))
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -99,6 +97,7 @@ class OpenNdeMainWindow(QMainWindow):
         self.ribbon.layout_changed.connect(self.analysis_workspace.set_layout_preset)
         self.ribbon.group_changed.connect(self._on_group_changed)
         self.ribbon.palette_changed.connect(self._on_palette_changed)
+        self.ribbon.video_smooth_toggled.connect(self._on_video_smooth_toggled)
         self.ribbon.merged_bscan_toggled.connect(self.analysis_workspace.set_merged_bscan)
         self.ribbon.weld_overlay_toggled.connect(self.analysis_workspace.set_weld_overlay_visible)
         self.ribbon.cscan_mode_changed.connect(self.analysis_workspace.set_cscan_mode)
@@ -112,6 +111,11 @@ class OpenNdeMainWindow(QMainWindow):
 
         self.merge_workspace.status_message.connect(self.statusBar().showMessage)
         self.merge_workspace.open_merged_file_requested.connect(self._open_merged_in_analysis)
+        i18n.language_changed.connect(self._on_language_changed)
+
+    def _on_language_changed(self, _lang: str) -> None:
+        if self._active_reader is None:
+            self.statusBar().showMessage(tr("status.ready"))
 
     def show_about_dialog(self) -> None:
         dlg = AboutDialog(self)
@@ -123,7 +127,11 @@ class OpenNdeMainWindow(QMainWindow):
             new_reader = NdeFileReader(file_path)
             doc = new_reader.open()
         except Exception as exc:
-            QMessageBox.critical(self, "Không thể mở file .nde", f"Lỗi đọc '{file_path.name}':\n{exc}")
+            QMessageBox.critical(
+                self,
+                tr("dlg.open_err_title"),
+                tr("dlg.open_err_msg", name=file_path.name, err=exc),
+            )
             return
 
         if self._active_reader is not None:
@@ -165,7 +173,7 @@ class OpenNdeMainWindow(QMainWindow):
     def _on_open_file_dialog(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(
             self,
-            "Mở file dữ liệu NDE Open File Format (.nde)",
+            tr("dlg.open_title"),
             "",
             "NDE Open File Format (*.nde *.h5);;All Files (*)",
         )
@@ -191,6 +199,10 @@ class OpenNdeMainWindow(QMainWindow):
         self.analysis_workspace.set_palette(palette_name)
         self.merge_workspace.preview_sscan.set_palette(palette_name)
         self.readout_strip.set_palette(palette_name)
+
+    def _on_video_smooth_toggled(self, enabled: bool) -> None:
+        self.analysis_workspace.set_video_smooth(enabled)
+        self.merge_workspace.preview_sscan.set_video_smooth(enabled)
 
     def _on_readout_updated(self, ro: OmniPcReadout, gain_db: float | None) -> None:
         self.readout_strip.update_readout(ro)

@@ -1,4 +1,4 @@
-"""Right-side OmniPC vertical digital readout strip (Scan, A%, DA1, PA1, SA1, Angle, Status + LUT bar)."""
+"""Right-side OmniPC vertical digital readout strip (Scan, A%, DA1, PA1, SA1, Angle, Status + LUT bar) with VI/EN i18n."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from opennde_studio.dsp.colormaps import get_lut
 from opennde_studio.dsp.scaling import OmniPcReadout
+from opennde_studio.i18n import i18n, tr
 
 
 class _ReadoutBox(QFrame):
@@ -22,9 +23,9 @@ class _ReadoutBox(QFrame):
         lay.setContentsMargins(7, 4, 7, 4)
         lay.setSpacing(1)
 
-        hdr = QLabel(label)
-        hdr.setStyleSheet("color: #89A8CB; font-size: 10px; font-weight: 700; border: none;")
-        lay.addWidget(hdr)
+        self._hdr = QLabel(label)
+        self._hdr.setStyleSheet("color: #89A8CB; font-size: 10px; font-weight: 700; border: none;")
+        lay.addWidget(self._hdr)
 
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
@@ -44,6 +45,9 @@ class _ReadoutBox(QFrame):
         row.addStretch(1)
         lay.addLayout(row)
 
+    def set_label(self, text: str) -> None:
+        self._hdr.setText(text)
+
     def set_value(self, text: str, color: str | None = None) -> None:
         self._val.setText(text)
         if color:
@@ -60,20 +64,22 @@ class OmniPcReadoutStrip(QWidget):
         super().__init__(parent)
         self.setObjectName("ReadoutStrip")
         self.setFixedWidth(134)
+        self._last_ro: OmniPcReadout | None = None
         self._build_ui()
+        i18n.language_changed.connect(self.retranslate_ui)
 
     def _build_ui(self) -> None:
         lay = QVBoxLayout(self)
         lay.setContentsMargins(6, 6, 6, 6)
         lay.setSpacing(6)
 
-        self.box_scan = _ReadoutBox("SCAN", "mm", accent=True)
-        self.box_amp = _ReadoutBox("A% (GATE A)", "%", accent=True)
-        self.box_da1 = _ReadoutBox("DA1 (DEPTH)", "mm")
-        self.box_pa1 = _ReadoutBox("PA1 (PATH)", "mm")
-        self.box_sa1 = _ReadoutBox("SA1 (SURF)", "mm")
-        self.box_ang = _ReadoutBox("ANGLE", "°")
-        self.box_status = _ReadoutBox("DATA STATUS", "")
+        self.box_scan = _ReadoutBox(tr("ro.scan"), "mm", accent=True)
+        self.box_amp = _ReadoutBox(tr("ro.amp"), "%", accent=True)
+        self.box_da1 = _ReadoutBox(tr("ro.da1"), "mm")
+        self.box_pa1 = _ReadoutBox(tr("ro.pa1"), "mm")
+        self.box_sa1 = _ReadoutBox(tr("ro.sa1"), "mm")
+        self.box_ang = _ReadoutBox(tr("ro.angle"), "°")
+        self.box_status = _ReadoutBox(tr("ro.status"), "")
 
         for box in (
             self.box_scan,
@@ -86,7 +92,6 @@ class OmniPcReadoutStrip(QWidget):
         ):
             lay.addWidget(box)
 
-        # Compact vertical amplitude color bar legend
         bar_frame = QFrame()
         bar_frame.setStyleSheet(
             "QFrame { background-color: #122033; border: 1px solid #253D5E; border-radius: 4px; }"
@@ -111,9 +116,20 @@ class OmniPcReadoutStrip(QWidget):
         lay.addStretch(1)
         self.set_palette("OmniScan Classic (White BG)")
 
+    def retranslate_ui(self, _lang: str = "") -> None:
+        self.box_scan.set_label(tr("ro.scan"))
+        self.box_amp.set_label(tr("ro.amp"))
+        self.box_da1.set_label(tr("ro.da1"))
+        self.box_pa1.set_label(tr("ro.pa1"))
+        self.box_sa1.set_label(tr("ro.sa1"))
+        self.box_ang.set_label(tr("ro.angle"))
+        self.box_status.set_label(tr("ro.status"))
+        if self._last_ro is not None:
+            self.update_readout(self._last_ro)
+
     def set_palette(self, palette_name: str) -> None:
-        lut = get_lut(palette_name)  # (256, 4) bottom=0% -> top=100%
-        rev = lut[::-1, :3].copy()  # RGB top-to-bottom
+        lut = get_lut(palette_name)
+        rev = lut[::-1, :3].copy()
         img_arr = rev[:, None, :].repeat(22, axis=1).copy()
         qimg = QImage(img_arr.data, 22, 256, 22 * 3, QImage.Format.Format_RGB888)
         self._cbar_label.setPixmap(
@@ -126,6 +142,7 @@ class OmniPcReadoutStrip(QWidget):
         )
 
     def update_readout(self, ro: OmniPcReadout) -> None:
+        self._last_ro = ro
         self.box_scan.set_value(f"{ro.scan_mm:.1f}")
         self.box_ang.set_value(f"{ro.angle_deg:.1f}")
 
@@ -134,7 +151,7 @@ class OmniPcReadoutStrip(QWidget):
             self.box_da1.set_value("--")
             self.box_pa1.set_value("--")
             self.box_sa1.set_value("--")
-            self.box_status.set_value("NO DATA", "#F5A623")
+            self.box_status.set_value(tr("status.no_data"), "#F5A623")
             return
 
         amp_color = "#FF4D4D" if ro.amp_pct >= 80.0 else ("#FFE033" if ro.amp_pct >= 20.0 else "#4CC3FF")
@@ -144,8 +161,8 @@ class OmniPcReadoutStrip(QWidget):
         self.box_sa1.set_value(f"{ro.sa1_mm:.2f}")
 
         if ro.is_saturated:
-            self.box_status.set_value("SATURATED", "#FF5252")
+            self.box_status.set_value(tr("status.saturated"), "#FF5252")
         elif ro.no_synchro:
-            self.box_status.set_value("NO SYNC", "#F5A623")
+            self.box_status.set_value(tr("status.no_sync"), "#F5A623")
         else:
-            self.box_status.set_value("VALID", "#34D399")
+            self.box_status.set_value(tr("status.valid"), "#34D399")

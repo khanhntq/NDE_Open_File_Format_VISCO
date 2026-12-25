@@ -1,4 +1,8 @@
-"""Chunked C-Scan (Amplitude Peak & TOF/Depth) and Merged B-Scan DSP engine."""
+"""Chunked C-Scan (Amplitude Peak & TOF/Depth) and TrueDepth Merged B-Scan DSP engine.
+
+Supports Sectorial PAUT, Linear PAUT (constant refracted angle stepped along V/U),
+4D Raster Linear PAUT, Conventional UT, and bipolar RF/TOFD datasets.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +12,7 @@ import numpy as np
 
 from opennde_studio.dsp.scaling import decode_status_flags, scale_values
 from opennde_studio.io.hdf5_reader import NdeFileReader
-from opennde_studio.models import DatasetInfo, GateInfo, GroupInfo
+from opennde_studio.models import BeamInfo, DatasetInfo, GateInfo, GroupInfo
 
 
 @dataclass(slots=True)
@@ -19,8 +23,32 @@ class CScanResult:
     peak_tof_us: np.ndarray  # Shape (n_scan, n_secondary)
     has_data_mask: np.ndarray  # Shape (n_scan, n_secondary), bool
     scan_coords_mm: np.ndarray  # Length n_scan
-    secondary_coords: np.ndarray  # Angles (deg) for PAUT OneLine, or V (mm) for Raster
+    secondary_coords: np.ndarray  # Angles (deg) for Sectorial PAUT, or Index V (mm) for Linear/Raster
     secondary_label: str  # e.g. "Beam Angle (°)" or "Index V (mm)"
+    secondary_axis_kind: str = "angle"  # "angle" | "v_mm" | "u_mm" | "beam_index" | "channel"
+    sec_to_v_idx: np.ndarray | None = None
+    sec_to_beam_idx: np.ndarray | None = None
+
+
+def _classify_beam_secondary_axis(beams: list[BeamInfo]) -> tuple[np.ndarray, str, str]:
+    """Choose the physical C-Scan secondary axis for PAUT beams (Sectorial Angle vs Linear Index V/U)."""
+    n_sec = len(beams)
+    if n_sec == 0:
+        return np.array([0.0], dtype=np.float64), "Channel", "channel"
+    if n_sec == 1:
+        return np.array([beams[0].refracted_angle], dtype=np.float64), "Beam Angle (°)", "angle"
+
+    angles = np.array([b.refracted_angle for b in beams], dtype=np.float64)
+    v_mm = np.array([b.v_offset * 1000.0 for b in beams], dtype=np.float64)
+    u_mm = np.array([b.u_offset * 1000.0 for b in beams], dtype=np.float64)
+
+    if float(angles.max() - angles.min()) > 0.5:
+        return angles, "Beam Angle (°)", "angle"
+    if float(v_mm.max() - v_mm.min()) > 0.1:
+        return v_mm, "Index V (mm)", "v_mm"
+    if float(u_mm.max() - u_mm.min()) > 0.1:
+        return u_mm, "Offset U (mm)", "u_mm"
+    return np.arange(1, n_sec + 1, dtype=np.float64), "Beam #", "beam_index"
 
 
 def compute_cscan_chunked(
@@ -34,7 +62,6 @@ def compute_cscan_chunked(
     chunk_steps: int = 128,
 ) -> CScanResult:
     """Compute C-Scan Peak Amplitude (%) and TOF (µs) in memory-bounded HDF5 chunks."""
-    # Fast path if file already stores precomputed CScanPeak dataset
     ds = group.primary_ascan_dataset
     if ds is None:
         raise ValueError(f"Group {group.name} does not contain an AScanAmplitude dataset.")
@@ -50,27 +77,49 @@ def compute_cscan_chunked(
     n_us = us_dim.quantity
     scan_coords_mm = (scan_dim.offset + np.arange(n_scan, dtype=np.float64) * scan_dim.resolution) * 1000.0
 
-    # Determine secondary display axis: Beam (for OneLine PAUT) or VCoordinate (for Raster / UT)
     beam_axis = ds.axis_index("Beam")
     v_axis = ds.axis_index("VCoordinate")
-    beams = []
-    if beam_axis is not None and (v_axis is None or ds.dimensions[v_axis].quantity <= 1):
+    has_multi_v = v_axis is not None and v_axis != scan_axis and ds.dimensions[v_axis].quantity > 1
+    beams = ds.dimensions[beam_axis].beams if beam_axis is not None else []
+    has_multi_beam = beam_axis is not None and len(beams) > 1
+
+    # 4D Raster PAUT (both VCoordinate > 1 and Beam > 1, e.g. HydroFORM / 0° Linear corrosion raster)
+    if has_multi_v and has_multi_beam:
+        return _compute_4d_raster_paut_cscan(
+            reader,
+            group,
+            ds,
+            scan_axis=scan_axis,
+            v_axis=v_axis,
+            beam_axis=beam_axis,
+            us_axis=us_axis,
+            scan_coords_mm=scan_coords_mm,
+            gate=gate,
+            gate_start_s=gate_start_s,
+            gate_length_s=gate_length_s,
+            chunk_steps=chunk_steps,
+        )
+
+    # Determine secondary display axis: Beam (Sectorial Angle OR Linear Index V/U) or VCoordinate (Raster UT)
+    if beam_axis is not None and not has_multi_v:
         sec_axis = beam_axis
-        beams = ds.dimensions[beam_axis].beams
         n_sec = len(beams)
-        sec_coords = np.array([b.refracted_angle for b in beams], dtype=np.float64)
-        sec_label = "Beam Angle (°)"
+        sec_coords, sec_label, sec_kind = _classify_beam_secondary_axis(beams)
     elif v_axis is not None and v_axis != scan_axis:
         sec_axis = v_axis
         v_dim = ds.dimensions[v_axis]
         n_sec = v_dim.quantity
         sec_coords = (v_dim.offset + np.arange(n_sec, dtype=np.float64) * v_dim.resolution) * 1000.0
         sec_label = "Index V (mm)"
+        sec_kind = "v_mm"
+        beams = []
     else:
         sec_axis = None
         n_sec = 1
         sec_coords = np.array([0.0], dtype=np.float64)
         sec_label = "Channel"
+        sec_kind = "channel"
+        beams = []
 
     # Compute per-secondary (per-beam) A-Scan origin times & gate sample windows [i0_b, i1_b]
     t0_per_sec = np.full(n_sec, us_dim.offset, dtype=np.float64)
@@ -78,41 +127,18 @@ def compute_cscan_chunked(
         for b_i, b in enumerate(beams):
             t0_per_sec[b_i] = us_dim.offset + b.ultrasound_offset
 
-    i0_per_sec = np.zeros(n_sec, dtype=np.int32)
-    i1_per_sec = np.full(n_sec, max(0, n_us - 1), dtype=np.int32)
-    if us_dim.resolution > 0.0 and n_us > 0:
-        for s_i in range(n_sec):
-            t0_s = t0_per_sec[s_i]
-            g_start = (
-                gate_start_s
-                if gate_start_s is not None
-                else (gate.start_for_beam(s_i) if gate is not None else t0_s)
-            )
-            g_len = (
-                gate_length_s
-                if gate_length_s is not None
-                else (gate.length_for_beam(s_i) if gate is not None else n_us * us_dim.resolution)
-            )
-            if g_len <= 0.0:
-                g_start = t0_s
-                g_len = n_us * us_dim.resolution
-            i0_b = int(np.clip(round((g_start - t0_s) / us_dim.resolution), 0, n_us - 1))
-            i1_b = int(np.clip(round((g_start + g_len - t0_s) / us_dim.resolution), i0_b, n_us - 1))
-            i0_per_sec[s_i] = i0_b
-            i1_per_sec[s_i] = i1_b
-
-    global_i0 = int(i0_per_sec.min()) if n_sec > 0 else 0
-    global_i1 = int(i1_per_sec.max()) if n_sec > 0 else max(0, n_us - 1)
+    i0_per_sec, i1_per_sec, global_i0, global_i1, gate_mask = _build_gate_windows(
+        n_sec=n_sec,
+        n_us=n_us,
+        t0_per_sec=t0_per_sec,
+        us_res_s=us_dim.resolution,
+        gate=gate,
+        gate_start_s=gate_start_s,
+        gate_length_s=gate_length_s,
+    )
     n_win = global_i1 - global_i0 + 1
-    varying_gate = bool(np.any(i0_per_sec != global_i0) or np.any(i1_per_sec != global_i1))
-    if varying_gate:
-        sample_idx = np.arange(global_i0, global_i1 + 1, dtype=np.int32)[None, :]  # (1, n_win)
-        gate_mask = (sample_idx >= i0_per_sec[:, None]) & (sample_idx <= i1_per_sec[:, None])  # (n_sec, n_win)
-    else:
-        gate_mask = None
 
     polarity = gate.threshold_polarity if gate else "Positive"
-    # For bipolar signals (e.g. TOFD RF), default to Absolute envelope for C-Scan map
     if ds.data_value.unit_min < 0.0 and gate is None:
         polarity = "Absolute"
 
@@ -154,24 +180,7 @@ def compute_cscan_chunked(
             if perm != [0, 1, 2]:
                 scaled = np.transpose(scaled, perm)
 
-        if polarity == "Absolute":
-            metric = np.abs(scaled)
-        elif polarity == "Negative":
-            metric = -scaled
-        else:
-            metric = scaled
-
-        if gate_mask is not None and metric.shape[2] == n_win:
-            metric = np.where(gate_mask[None, :, :], metric, -np.inf)
-
-        argmax = np.argmax(metric, axis=2)
-        if polarity == "Negative":
-            max_vals = np.abs(np.take_along_axis(scaled, argmax[:, :, None], axis=2)[:, :, 0])
-        elif polarity == "Absolute":
-            max_vals = np.take_along_axis(np.abs(scaled), argmax[:, :, None], axis=2)[:, :, 0]
-        else:
-            max_vals = np.take_along_axis(scaled, argmax[:, :, None], axis=2)[:, :, 0]
-
+        max_vals, argmax = _extract_gate_peaks(scaled, polarity=polarity, gate_mask=gate_mask, n_win=n_win)
         peak_amp[start:stop, :] = max_vals
         peak_tof[start:stop, :] = (
             (t0_per_sec[None, :] + (global_i0 + argmax) * us_dim.resolution) * 1e6
@@ -202,7 +211,6 @@ def compute_cscan_chunked(
             if hd.shape == (stop - start, n_sec):
                 valid_mask[start:stop, :] = hd
 
-    # Zero out invalid (no-data) cells in peak map so they can be cleanly distinguished
     peak_amp = np.where(valid_mask, peak_amp, np.nan)
     peak_tof = np.where(valid_mask, peak_tof, np.nan)
 
@@ -213,7 +221,235 @@ def compute_cscan_chunked(
         scan_coords_mm=scan_coords_mm,
         secondary_coords=sec_coords,
         secondary_label=sec_label,
+        secondary_axis_kind=sec_kind,
     )
+
+
+def _compute_4d_raster_paut_cscan(
+    reader: NdeFileReader,
+    group: GroupInfo,
+    ds: DatasetInfo,
+    *,
+    scan_axis: int,
+    v_axis: int,
+    beam_axis: int,
+    us_axis: int,
+    scan_coords_mm: np.ndarray,
+    gate: GateInfo | None,
+    gate_start_s: float | None,
+    gate_length_s: float | None,
+    chunk_steps: int,
+) -> CScanResult:
+    """Compute C-Scan for 4D Raster PAUT [UCoordinate, VCoordinate, Beam, Ultrasound]."""
+    us_dim = ds.dimensions[us_axis]
+    v_dim = ds.dimensions[v_axis]
+    beams = ds.dimensions[beam_axis].beams
+    n_scan = scan_coords_mm.size
+    n_v = v_dim.quantity
+    n_beam = len(beams)
+    n_us = us_dim.quantity
+
+    v_stripes_mm = (v_dim.offset + np.arange(n_v, dtype=np.float64) * v_dim.resolution) * 1000.0
+    angles = np.array([b.refracted_angle for b in beams], dtype=np.float64)
+    beam_v_mm = np.array([b.v_offset * 1000.0 for b in beams], dtype=np.float64)
+    is_linear_v = float(angles.max() - angles.min()) <= 0.5 and float(beam_v_mm.max() - beam_v_mm.min()) > 0.1
+
+    t0_per_beam = np.array([us_dim.offset + b.ultrasound_offset for b in beams], dtype=np.float64)
+    _, _, global_i0, global_i1, gate_mask = _build_gate_windows(
+        n_sec=n_beam,
+        n_us=n_us,
+        t0_per_sec=t0_per_beam,
+        us_res_s=us_dim.resolution,
+        gate=gate,
+        gate_start_s=gate_start_s,
+        gate_length_s=gate_length_s,
+    )
+    n_win = global_i1 - global_i0 + 1
+    polarity = gate.threshold_polarity if gate else ("Absolute" if ds.data_value.unit_min < 0.0 else "Positive")
+
+    h5_amp = reader.get_hdf5_dataset(ds.path)
+    status_ds = group.ascan_status_dataset
+    h5_status = reader.get_hdf5_dataset(status_ds.path) if status_ds and status_ds.path in reader.h5 else None
+
+    if is_linear_v:
+        v_total_raw = (v_stripes_mm[:, None] + beam_v_mm[None, :]).ravel()
+        col_order = np.argsort(v_total_raw)
+        sec_coords = v_total_raw[col_order]
+        n_sec = sec_coords.size
+    else:
+        col_order = None
+        sec_coords = v_stripes_mm
+        n_sec = n_v
+
+    peak_amp = np.full((n_scan, n_sec), np.nan, dtype=np.float32)
+    peak_tof = np.full((n_scan, n_sec), np.nan, dtype=np.float32)
+    valid_mask = np.ones((n_scan, n_sec), dtype=bool)
+
+    for start in range(0, n_scan, chunk_steps):
+        stop = min(start + chunk_steps, n_scan)
+        slices: list[int | slice] = []
+        axis_order: list[str] = []
+        for idx in range(len(ds.dimensions)):
+            if idx == scan_axis:
+                slices.append(slice(start, stop))
+                axis_order.append("scan")
+            elif idx == v_axis:
+                slices.append(slice(None))
+                axis_order.append("v")
+            elif idx == beam_axis:
+                slices.append(slice(None))
+                axis_order.append("beam")
+            elif idx == us_axis:
+                slices.append(slice(global_i0, global_i1 + 1))
+                axis_order.append("us")
+            else:
+                slices.append(0)
+
+        raw_chunk = np.asarray(h5_amp[tuple(slices)])
+        perm = [axis_order.index("scan"), axis_order.index("v"), axis_order.index("beam"), axis_order.index("us")]
+        if perm != [0, 1, 2, 3]:
+            raw_chunk = np.transpose(raw_chunk, perm)
+        scaled = scale_values(raw_chunk, ds.data_value)  # (c, n_v, n_beam, n_win)
+        c_len = stop - start
+
+        # Flatten (c, n_v) so _extract_gate_peaks handles (batch, n_beam, n_win)
+        flat_scaled = scaled.reshape(c_len * n_v, n_beam, n_win)
+        max_v, arg_v = _extract_gate_peaks(flat_scaled, polarity=polarity, gate_mask=gate_mask, n_win=n_win)
+        tof_v = ((t0_per_beam[None, :] + (global_i0 + arg_v) * us_dim.resolution) * 1e6).astype(np.float32)
+        max_3d = max_v.reshape(c_len, n_v, n_beam)
+        tof_3d = tof_v.reshape(c_len, n_v, n_beam)
+
+        hd_3d = np.ones((c_len, n_v, n_beam), dtype=bool)
+        if h5_status is not None and status_ds is not None:
+            st_slices: list[int | slice] = []
+            st_order: list[str] = []
+            for idx, dim in enumerate(status_ds.dimensions):
+                if dim.axis == ds.dimensions[scan_axis].axis:
+                    st_slices.append(slice(start, stop))
+                    st_order.append("scan")
+                elif dim.axis == "VCoordinate":
+                    st_slices.append(slice(None))
+                    st_order.append("v")
+                elif dim.axis == "Beam":
+                    st_slices.append(slice(None))
+                    st_order.append("beam")
+                else:
+                    st_slices.append(0)
+            st_raw = np.asarray(h5_status[tuple(st_slices)])
+            hd, _, _ = decode_status_flags(st_raw, status_ds.data_value)
+            if set(st_order) == {"scan", "v", "beam"}:
+                st_perm = [st_order.index("scan"), st_order.index("v"), st_order.index("beam")]
+                if st_perm != [0, 1, 2]:
+                    hd = np.transpose(hd, st_perm)
+                if hd.shape == hd_3d.shape:
+                    hd_3d = hd
+
+        max_3d = np.where(hd_3d, max_3d, np.nan)
+        tof_3d = np.where(hd_3d, tof_3d, np.nan)
+
+        if is_linear_v and col_order is not None:
+            peak_amp[start:stop, :] = max_3d.reshape(c_len, n_v * n_beam)[:, col_order]
+            peak_tof[start:stop, :] = tof_3d.reshape(c_len, n_v * n_beam)[:, col_order]
+            valid_mask[start:stop, :] = hd_3d.reshape(c_len, n_v * n_beam)[:, col_order]
+        else:
+            safe_m = np.where(hd_3d, max_3d, -np.inf)
+            best_b = np.argmax(safe_m, axis=2)
+            any_ok = np.any(hd_3d, axis=2)
+            best_amp = np.take_along_axis(max_3d, best_b[:, :, None], axis=2)[:, :, 0]
+            best_tof = np.take_along_axis(tof_3d, best_b[:, :, None], axis=2)[:, :, 0]
+            peak_amp[start:stop, :] = np.where(any_ok, best_amp, np.nan)
+            peak_tof[start:stop, :] = np.where(any_ok, best_tof, np.nan)
+            valid_mask[start:stop, :] = any_ok
+
+    if is_linear_v and col_order is not None:
+        sec_to_v = (col_order // n_beam).astype(np.int32)
+        sec_to_beam = (col_order % n_beam).astype(np.int32)
+    else:
+        sec_to_v = np.arange(n_v, dtype=np.int32)
+        sec_to_beam = None
+
+    return CScanResult(
+        peak_amp_pct=peak_amp,
+        peak_tof_us=peak_tof,
+        has_data_mask=valid_mask,
+        scan_coords_mm=scan_coords_mm,
+        secondary_coords=sec_coords,
+        secondary_label="Index V (mm)",
+        secondary_axis_kind="v_mm",
+        sec_to_v_idx=sec_to_v,
+        sec_to_beam_idx=sec_to_beam,
+    )
+
+
+def _build_gate_windows(
+    *,
+    n_sec: int,
+    n_us: int,
+    t0_per_sec: np.ndarray,
+    us_res_s: float,
+    gate: GateInfo | None,
+    gate_start_s: float | None,
+    gate_length_s: float | None,
+) -> tuple[np.ndarray, np.ndarray, int, int, np.ndarray | None]:
+    i0_per_sec = np.zeros(n_sec, dtype=np.int32)
+    i1_per_sec = np.full(n_sec, max(0, n_us - 1), dtype=np.int32)
+    if us_res_s > 0.0 and n_us > 0:
+        for s_i in range(n_sec):
+            t0_s = float(t0_per_sec[s_i])
+            g_start = (
+                gate_start_s
+                if gate_start_s is not None
+                else (gate.start_for_beam(s_i) if gate is not None else t0_s)
+            )
+            g_len = (
+                gate_length_s
+                if gate_length_s is not None
+                else (gate.length_for_beam(s_i) if gate is not None else n_us * us_res_s)
+            )
+            if g_len <= 0.0:
+                g_start = t0_s
+                g_len = n_us * us_res_s
+            i0_b = int(np.clip(round((g_start - t0_s) / us_res_s), 0, n_us - 1))
+            i1_b = int(np.clip(round((g_start + g_len - t0_s) / us_res_s), i0_b, n_us - 1))
+            i0_per_sec[s_i] = i0_b
+            i1_per_sec[s_i] = i1_b
+
+    global_i0 = int(i0_per_sec.min()) if n_sec > 0 else 0
+    global_i1 = int(i1_per_sec.max()) if n_sec > 0 else max(0, n_us - 1)
+    varying_gate = bool(np.any(i0_per_sec != global_i0) or np.any(i1_per_sec != global_i1))
+    if varying_gate:
+        sample_idx = np.arange(global_i0, global_i1 + 1, dtype=np.int32)[None, :]
+        gate_mask = (sample_idx >= i0_per_sec[:, None]) & (sample_idx <= i1_per_sec[:, None])
+    else:
+        gate_mask = None
+    return i0_per_sec, i1_per_sec, global_i0, global_i1, gate_mask
+
+
+def _extract_gate_peaks(
+    scaled: np.ndarray,
+    *,
+    polarity: str,
+    gate_mask: np.ndarray | None,
+    n_win: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    if polarity == "Absolute":
+        metric = np.abs(scaled)
+    elif polarity == "Negative":
+        metric = -scaled
+    else:
+        metric = scaled
+
+    if gate_mask is not None and metric.shape[2] == n_win:
+        metric = np.where(gate_mask[None, :, :], metric, -np.inf)
+
+    argmax = np.argmax(metric, axis=2)
+    if polarity == "Negative":
+        max_vals = np.abs(np.take_along_axis(scaled, argmax[:, :, None], axis=2)[:, :, 0])
+    elif polarity == "Absolute":
+        max_vals = np.take_along_axis(np.abs(scaled), argmax[:, :, None], axis=2)[:, :, 0]
+    else:
+        max_vals = np.take_along_axis(scaled, argmax[:, :, None], axis=2)[:, :, 0]
+    return max_vals, argmax
 
 
 def compute_bscan_scaled(
@@ -223,33 +459,226 @@ def compute_bscan_scaled(
     beam_index: int = 0,
     v_index: int = 0,
     merged: bool = False,
+    chunk_steps: int = 64,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute scaled 2D B-Scan (n_scan, n_us) plus scan_coords_mm and depth_mm axes."""
+    """Compute scaled 2D B-Scan (n_scan, n_us) with TrueDepth alignment & hasData masking.
+
+    When `merged=True` across multiple PAUT beams (Linear or Sectorial), aligns every beam
+    to its true physical depth `w_b(k) = 0.5 * v_b * cos(theta_b) * (t0_us + t0_beam_b + k*dt)`
+    before taking the NaN-safe max (or signed max-abs for bipolar RF), and masks out invalid
+    (`hasData == 0`) cells so Linear and Sectorial Merged B-Scans never smear or saturate.
+    """
     ds: DatasetInfo | None = group.primary_ascan_dataset
     if ds is None:
         raise ValueError(f"Group {group.name} has no AScanAmplitude dataset.")
 
-    raw_bscan = reader.read_bscan_volume_slice(
-        ds, beam_index=beam_index, v_index=v_index, merged=merged
+    scan_axis = ds.scan_axis_index
+    us_axis = ds.axis_index("Ultrasound")
+    beam_axis = ds.axis_index("Beam")
+    if scan_axis is None or us_axis is None:
+        raise ValueError(f"Dataset {ds.path} lacks scan or Ultrasound axis.")
+
+    scan_dim = ds.dimensions[scan_axis]
+    us_dim = ds.dimensions[us_axis]
+    n_scan = scan_dim.quantity
+    n_us = us_dim.quantity
+    scan_mm = (scan_dim.offset + np.arange(n_scan, dtype=np.float64) * scan_dim.resolution) * 1000.0
+    is_bipolar = ds.data_value.unit_min < 0.0
+
+    beams = ds.dimensions[beam_axis].beams if beam_axis is not None else []
+    n_beams = len(beams)
+
+    status_ds = group.ascan_status_dataset
+    h5_status = reader.get_hdf5_dataset(status_ds.path) if status_ds and status_ds.path in reader.h5 else None
+
+    # --- Single-Beam or Non-Beam B-Scan ---
+    if not merged or beam_axis is None or n_beams <= 1:
+        raw_bscan = reader.read_bscan_volume_slice(
+            ds, beam_index=beam_index, v_index=v_index, merged=False
+        )
+        scaled = scale_values(raw_bscan, ds.data_value).astype(np.float32, copy=False)
+
+        angle_deg = 0.0
+        vel = group.velocity
+        beam_t0 = 0.0
+        if beams:
+            b_idx = int(np.clip(beam_index, 0, n_beams - 1))
+            b = beams[b_idx]
+            angle_deg = b.refracted_angle
+            vel = b.velocity
+            beam_t0 = b.ultrasound_offset
+        cos_ang = max(abs(float(np.cos(np.deg2rad(angle_deg)))), 0.05)
+        t_s = us_dim.offset + beam_t0 + np.arange(n_us, dtype=np.float64) * us_dim.resolution
+        depth_mm = 0.5 * vel * t_s * cos_ang * 1000.0
+
+        if h5_status is not None and status_ds is not None:
+            hd_col = _read_status_1d_for_bscan(
+                h5_status, status_ds, n_scan=n_scan, beam_index=beam_index, v_index=v_index
+            )
+            if hd_col is not None and not np.all(hd_col):
+                scaled = np.where(hd_col[:, None], scaled, np.nan).astype(np.float32)
+
+        return scaled, scan_mm, depth_mm
+
+    # --- Multi-Beam TrueDepth Merged B-Scan (Linear & Sectorial PAUT) ---
+    w_starts = np.empty(n_beams, dtype=np.float64)
+    w_ends = np.empty(n_beams, dtype=np.float64)
+    span_t = max(0, n_us - 1) * us_dim.resolution
+    for b_i, b in enumerate(beams):
+        cos_a = max(abs(float(np.cos(np.deg2rad(b.refracted_angle)))), 0.05)
+        t0 = us_dim.offset + b.ultrasound_offset
+        w_starts[b_i] = 0.5 * b.velocity * t0 * cos_a * 1000.0
+        w_ends[b_i] = 0.5 * b.velocity * (t0 + span_t) * cos_a * 1000.0
+
+    same_grid = (
+        float(np.max(np.abs(w_starts - w_starts[0]))) < 1e-2
+        and float(np.max(np.abs(w_ends - w_ends[0]))) < 1e-2
     )
-    scaled = scale_values(raw_bscan, ds.data_value)
+    if same_grid:
+        depth_mm = np.linspace(float(w_starts[0]), float(w_ends[0]), n_us, dtype=np.float64)
+        sample_idx_map = None
+        sample_valid_map = None
+    else:
+        w_min = float(np.min(w_starts))
+        w_max = float(np.max(w_ends))
+        if w_max <= w_min:
+            w_max = w_min + 1.0
+        depth_mm = np.linspace(w_min, w_max, n_us, dtype=np.float64)
+        sample_idx_map = np.zeros((n_beams, n_us), dtype=np.int32)
+        sample_valid_map = np.zeros((n_beams, n_us), dtype=bool)
+        for b_i in range(n_beams):
+            step_b = (w_ends[b_i] - w_starts[b_i]) / max(1, n_us - 1)
+            if step_b <= 1e-9:
+                continue
+            idx_f = (depth_mm - w_starts[b_i]) / step_b
+            sample_valid_map[b_i, :] = (idx_f >= -0.5) & (idx_f <= (n_us - 0.5))
+            sample_idx_map[b_i, :] = np.clip(np.rint(idx_f).astype(np.int32), 0, n_us - 1)
 
-    scan_dim = ds.scan_dimension
-    us_dim = ds.ultrasound_dimension
-    assert scan_dim is not None and us_dim is not None
+    h5_amp = reader.get_hdf5_dataset(ds.path)
+    out = np.full((n_scan, n_us), np.nan, dtype=np.float32)
 
-    scan_mm = (scan_dim.offset + np.arange(scan_dim.quantity, dtype=np.float64) * scan_dim.resolution) * 1000.0
+    for start in range(0, n_scan, chunk_steps):
+        stop = min(start + chunk_steps, n_scan)
+        c_len = stop - start
+        slices: list[int | slice] = []
+        axis_order: list[str] = []
+        for idx, dim in enumerate(ds.dimensions):
+            if idx == scan_axis:
+                slices.append(slice(start, stop))
+                axis_order.append("scan")
+            elif idx == beam_axis:
+                slices.append(slice(None))
+                axis_order.append("beam")
+            elif idx == us_axis:
+                slices.append(slice(None))
+                axis_order.append("us")
+            else:
+                slices.append(int(np.clip(v_index, 0, max(0, dim.quantity - 1))))
 
-    # Use active beam's refracted angle & ultrasoundOffset to convert time to TrueDepth (mm)
-    angle_deg = 0.0
-    vel = group.velocity
-    beam_t0 = 0.0
-    if ds.beam_dimension and ds.beam_dimension.beams:
-        b = ds.beam_dimension.beams[int(np.clip(beam_index, 0, len(ds.beam_dimension.beams) - 1))]
-        angle_deg = b.refracted_angle
-        vel = b.velocity
-        beam_t0 = b.ultrasound_offset
-    t_s = us_dim.offset + beam_t0 + np.arange(us_dim.quantity, dtype=np.float64) * us_dim.resolution
-    depth_mm = 0.5 * vel * t_s * float(np.cos(np.deg2rad(angle_deg))) * 1000.0
+        raw_chunk = np.asarray(h5_amp[tuple(slices)])
+        perm = [axis_order.index("scan"), axis_order.index("beam"), axis_order.index("us")]
+        if perm != [0, 1, 2]:
+            raw_chunk = np.transpose(raw_chunk, perm)
+        scaled_chunk = scale_values(raw_chunk, ds.data_value).astype(np.float32, copy=False)
 
-    return scaled, scan_mm, depth_mm
+        # Mask out invalid (hasData == 0) beam slices before merging!
+        if h5_status is not None and status_ds is not None:
+            hd_2d = _read_status_2d_for_bscan_chunk(
+                h5_status, status_ds, start=start, stop=stop, n_beams=n_beams, v_index=v_index
+            )
+            if hd_2d is not None and not np.all(hd_2d):
+                scaled_chunk = np.where(hd_2d[:, :, None], scaled_chunk, np.nan)
+
+        if same_grid:
+            if is_bipolar:
+                abs_c = np.where(np.isfinite(scaled_chunk), np.abs(scaled_chunk), -1.0)
+                best_b = np.argmax(abs_c, axis=1)
+                any_ok = np.any(np.isfinite(scaled_chunk), axis=1)
+                picked = np.take_along_axis(scaled_chunk, best_b[:, None, :], axis=1)[:, 0, :]
+                out[start:stop, :] = np.where(any_ok, picked, np.nan)
+            else:
+                any_ok = np.any(np.isfinite(scaled_chunk), axis=1)
+                safe = np.where(np.isfinite(scaled_chunk), scaled_chunk, -np.inf)
+                red = np.max(safe, axis=1)
+                out[start:stop, :] = np.where(any_ok, red, np.nan)
+        else:
+            assert sample_idx_map is not None and sample_valid_map is not None
+            acc = np.full((c_len, n_us), np.nan, dtype=np.float32)
+            if is_bipolar:
+                acc_abs = np.full((c_len, n_us), -1.0, dtype=np.float32)
+                for b_i in range(n_beams):
+                    v_mask = sample_valid_map[b_i]
+                    if not np.any(v_mask):
+                        continue
+                    b_vals = np.where(v_mask[None, :], scaled_chunk[:, b_i, sample_idx_map[b_i]], np.nan)
+                    b_abs = np.where(np.isfinite(b_vals), np.abs(b_vals), -1.0)
+                    take = b_abs > acc_abs
+                    acc = np.where(take, b_vals, acc)
+                    acc_abs = np.where(take, b_abs, acc_abs)
+            else:
+                for b_i in range(n_beams):
+                    v_mask = sample_valid_map[b_i]
+                    if not np.any(v_mask):
+                        continue
+                    b_vals = np.where(v_mask[None, :], scaled_chunk[:, b_i, sample_idx_map[b_i]], np.nan)
+                    acc = np.fmax(acc, b_vals)
+            out[start:stop, :] = acc
+
+    return out, scan_mm, depth_mm
+
+
+def _read_status_1d_for_bscan(
+    h5_status,
+    status_ds: DatasetInfo,
+    *,
+    n_scan: int,
+    beam_index: int,
+    v_index: int,
+) -> np.ndarray | None:
+    st_scan = status_ds.scan_axis_index
+    if st_scan is None:
+        return None
+    st_beam = status_ds.axis_index("Beam")
+    slices: list[int | slice] = []
+    for idx, dim in enumerate(status_ds.dimensions):
+        if idx == st_scan:
+            slices.append(slice(0, n_scan))
+        elif idx == st_beam:
+            slices.append(int(np.clip(beam_index, 0, max(0, dim.quantity - 1))))
+        else:
+            slices.append(int(np.clip(v_index, 0, max(0, dim.quantity - 1))))
+    st_raw = np.asarray(h5_status[tuple(slices)])
+    hd, _, _ = decode_status_flags(st_raw, status_ds.data_value)
+    hd = hd.ravel()
+    return hd if hd.size == n_scan else None
+
+
+def _read_status_2d_for_bscan_chunk(
+    h5_status,
+    status_ds: DatasetInfo,
+    *,
+    start: int,
+    stop: int,
+    n_beams: int,
+    v_index: int,
+) -> np.ndarray | None:
+    st_scan = status_ds.scan_axis_index
+    st_beam = status_ds.axis_index("Beam")
+    if st_scan is None or st_beam is None:
+        return None
+    slices: list[int | slice] = []
+    order: list[str] = []
+    for idx, dim in enumerate(status_ds.dimensions):
+        if idx == st_scan:
+            slices.append(slice(start, stop))
+            order.append("scan")
+        elif idx == st_beam:
+            slices.append(slice(None))
+            order.append("beam")
+        else:
+            slices.append(int(np.clip(v_index, 0, max(0, dim.quantity - 1))))
+    st_raw = np.asarray(h5_status[tuple(slices)])
+    hd, _, _ = decode_status_flags(st_raw, status_ds.data_value)
+    if order == ["beam", "scan"]:
+        hd = hd.T
+    return hd if hd.shape == (stop - start, n_beams) else None
