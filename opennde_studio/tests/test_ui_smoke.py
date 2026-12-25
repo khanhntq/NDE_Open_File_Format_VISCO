@@ -55,7 +55,8 @@ def test_main_window_analysis_and_dual_sided_merge_ui_workflow(tmp_path: Path) -
     win.load_demo_weld()
     app.processEvents()
     assert win.inspector.tree.topLevelItemCount() >= 5
-    assert "NDE 4.4.0 Valid" in win.ribbon.badge_label.text()
+    badge_txt = win.ribbon.badge_label.text()
+    assert "NDE 4.4.0 Valid" in badge_txt or "NDE 4.4.0 Hợp lệ" in badge_txt
     assert "VISCO" in win.windowTitle()
 
     # 2. Switch layouts & groups (PA1 -> TOFD-1 -> PA1)
@@ -223,7 +224,8 @@ def test_omnipc_layout_white_bg_vertical_ascan_and_linked_zoom(tmp_path: Path) -
     app.processEvents()
     by0, by1 = aw.bscan_view.plot.viewRange()[1]
     ay0, ay1 = aw.ascan_view.plot.viewRange()[1]
-    assert max(by0, by1) < 12.0, f"B-Scan depth was squashed by S-Scan aspect-lock padding: {(by0, by1)}"
+    # TrueDepth Merged B-Scan accurately covers all angles (45°–75°, ~19.4 mm), NOT squashed to 34+ mm
+    assert max(by0, by1) < 22.0, f"B-Scan depth was squashed by S-Scan aspect-lock padding: {(by0, by1)}"
     assert max(ay0, ay1) < 12.0, f"A-Scan depth was squashed by S-Scan aspect-lock padding: {(ay0, ay1)}"
 
     # Real user wheel zoom on S-Scan STILL links smoothly to B-Scan & A-Scan

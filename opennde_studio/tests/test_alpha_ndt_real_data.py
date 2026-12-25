@@ -218,7 +218,8 @@ def test_alpha_ndt_v33_dsp_gui_display_and_merge_to_nde44(tmp_path: Path) -> Non
     # Open the upgraded/merged NDE v4.4.0 file back in GUI
     win.open_nde_file(out_path)
     app.processEvents()
-    assert "NDE 4.4.0 Valid" in win.ribbon.badge_label.text()
+    badge_txt = win.ribbon.badge_label.text()
+    assert "NDE 4.4.0 Valid" in badge_txt or "NDE 4.4.0 Hợp lệ" in badge_txt
     assert "DUAL-SIDED" in win.ribbon.group_combo.itemText(0)
 
     win.close()

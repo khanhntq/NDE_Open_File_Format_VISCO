@@ -1,4 +1,4 @@
-"""OmniPC-style B-Scan (Side View) viewport supporting OmniScan Classic white BG, Merged B-Scan & linked zoom."""
+"""OmniPC-style B-Scan (Side View) viewport supporting Video Smooth, white BG, TrueDepth Merged B-Scan & VI/EN i18n."""
 
 from __future__ import annotations
 
@@ -8,20 +8,29 @@ from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from opennde_studio.dsp.colormaps import get_lut, is_light_palette
+from opennde_studio.dsp.smoothing import anisotropic_diffusion_peak_preserving
+from opennde_studio.i18n import i18n, tr
 
 
 class BScanView(QWidget):
-    """Side-view B-Scan displaying acoustic echoes along the weld length vs depth."""
+    """Side-view B-Scan displaying acoustic echoes along the weld length vs TrueDepth."""
 
     scan_index_selected = Signal(int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._scan_coords_mm = np.array([0.0])
+        self._depth_coords_mm = np.array([0.0, 1.0])
+        self._raw_data: np.ndarray | None = None
+        self._group_name = ""
+        self._merged = True
+        self._angle_deg = 0.0
         self._palette_name = "OmniScan Classic (White BG)"
         self._is_bipolar = False
+        self._video_smooth = True
         self._full_bounds: tuple[float, float, float, float] | None = None
         self._build_ui()
+        i18n.language_changed.connect(self.retranslate_ui)
 
     def _build_ui(self) -> None:
         lay = QVBoxLayout(self)
@@ -32,7 +41,7 @@ class BScanView(QWidget):
         hdr.setStyleSheet("background-color: #101D2E; border-bottom: 1px solid #223854;")
         h_lay = QHBoxLayout(hdr)
         h_lay.setContentsMargins(8, 3, 8, 3)
-        self.title_label = QLabel("B-SCAN (Side View)")
+        self.title_label = QLabel(tr("view.bscan_default"))
         self.title_label.setStyleSheet("color: #E2EEF9; font-weight: 700; font-size: 11px;")
         self.info_label = QLabel("")
         self.info_label.setStyleSheet("color: #8CA8C7; font-size: 10px;")
@@ -66,10 +75,12 @@ class BScanView(QWidget):
         lay.addWidget(self.plot)
 
     def _apply_theme(self, light: bool) -> None:
+        depth_lbl = tr("axis.depth_mm")
+        scan_lbl = tr("axis.scan_mm")
         if light:
             self.plot.setBackground("#FFFFFF")
-            self.plot.setLabel("left", "Depth (mm)", color="#1B5E20")
-            self.plot.setLabel("bottom", "Scan Position (mm)", color="#4A148C")
+            self.plot.setLabel("left", depth_lbl, color="#1B5E20")
+            self.plot.setLabel("bottom", scan_lbl, color="#4A148C")
             self.plot.getAxis("left").setPen(pg.mkPen("#2E7D32"))
             self.plot.getAxis("bottom").setPen(pg.mkPen("#5E35B1"))
             self.plot.getAxis("left").setTextPen("#1E293B")
@@ -77,13 +88,29 @@ class BScanView(QWidget):
             self.scan_cursor.setPen(pg.mkPen("#0055BB", width=1.6))
         else:
             self.plot.setBackground("#000000")
-            self.plot.setLabel("left", "Depth (mm)", color="#9CE67E")
-            self.plot.setLabel("bottom", "Scan Position (mm)", color="#B9A0F8")
+            self.plot.setLabel("left", depth_lbl, color="#9CE67E")
+            self.plot.setLabel("bottom", scan_lbl, color="#B9A0F8")
             self.plot.getAxis("left").setPen(pg.mkPen("#3DB85C"))
             self.plot.getAxis("bottom").setPen(pg.mkPen("#8C6EE6"))
             self.plot.getAxis("left").setTextPen("#A8E6B8")
             self.plot.getAxis("bottom").setTextPen("#C9B8F8")
             self.scan_cursor.setPen(pg.mkPen("#39D0FF", width=1.6))
+
+    def retranslate_ui(self, _lang: str = "") -> None:
+        self._apply_theme(light=(not self._is_bipolar and is_light_palette(self._palette_name)))
+        if self._raw_data is None:
+            self.title_label.setText(tr("view.bscan_default"))
+        else:
+            self._refresh_header()
+
+    def _refresh_header(self) -> None:
+        mode_txt = tr("view.bscan_merged") if self._merged else tr("view.bscan_single", angle=self._angle_deg)
+        smooth_tag = tr("view.smooth_tag") if self._video_smooth else ""
+        self.title_label.setText(f"B-SCAN  ({self._group_name} — {mode_txt}){smooth_tag}")
+        if self._scan_coords_mm.size:
+            self.info_label.setText(
+                tr("view.bscan_range", s0=float(self._scan_coords_mm[0]), s1=float(self._scan_coords_mm[-1]))
+            )
 
     def set_palette(self, palette_name: str, is_bipolar: bool = False) -> None:
         self._palette_name = palette_name
@@ -98,6 +125,12 @@ class BScanView(QWidget):
             self.img_item.setLookupTable(get_lut(palette_name))
             self.img_item.setLevels((0.0, 100.0))
 
+    def set_video_smooth(self, enabled: bool) -> None:
+        self._video_smooth = bool(enabled)
+        if self._raw_data is not None:
+            self._refresh_header()
+            self._render_image(reset_range=False)
+
     def set_bscan_data(
         self,
         data_2d: np.ndarray,
@@ -111,17 +144,39 @@ class BScanView(QWidget):
         palette_name: str = "OmniScan Classic (White BG)",
         reset_range: bool = True,
     ) -> None:
+        self._raw_data = np.asarray(data_2d, dtype=np.float32)
         self._scan_coords_mm = scan_mm
-        mode_txt = "Merged B-Scan (All Beams)" if merged else f"Single Beam {angle_deg:.1f}°"
-        self.title_label.setText(f"B-SCAN  ({group_name} — {mode_txt})")
-        self.info_label.setText(f"Range: {scan_mm[0]:.0f}–{scan_mm[-1]:.0f} mm")
+        self._depth_coords_mm = depth_mm
+        self._group_name = group_name
+        self._merged = merged
+        self._angle_deg = angle_deg
 
         self.set_palette(palette_name, is_bipolar=is_bipolar)
-        self.img_item.setImage(data_2d, autoLevels=False)
-        x0 = float(scan_mm[0])
-        x1 = float(scan_mm[-1]) if scan_mm.size > 1 else x0 + 1.0
-        y0 = float(depth_mm[0])
-        y1 = float(depth_mm[-1]) if depth_mm.size > 1 else y0 + 1.0
+        self._refresh_header()
+        self._render_image(reset_range=reset_range)
+
+    def _render_image(self, *, reset_range: bool) -> None:
+        if self._raw_data is None:
+            return
+        disp = (
+            anisotropic_diffusion_peak_preserving(
+                self._raw_data,
+                n_iter=8,
+                kappa=22.0,
+                gamma=0.16,
+                peak_protect_floor=15.0,
+                is_bipolar=self._is_bipolar,
+            )
+            if self._video_smooth
+            else self._raw_data
+        )
+        img = np.nan_to_num(disp, nan=0.0)
+        self.img_item.setImage(img, autoLevels=False)
+
+        x0 = float(self._scan_coords_mm[0])
+        x1 = float(self._scan_coords_mm[-1]) if self._scan_coords_mm.size > 1 else x0 + 1.0
+        y0 = float(self._depth_coords_mm[0])
+        y1 = float(self._depth_coords_mm[-1]) if self._depth_coords_mm.size > 1 else y0 + 1.0
         self.img_item.setRect(QRectF(x0, y0, max(1e-3, x1 - x0), max(1e-3, y1 - y0)))
         self._full_bounds = (x0, x1, y0, y1)
         if reset_range:

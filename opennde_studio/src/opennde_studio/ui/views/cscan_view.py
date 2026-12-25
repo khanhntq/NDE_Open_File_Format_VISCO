@@ -1,4 +1,4 @@
-"""OmniPC-style C-Scan (Top View / Weld Map) viewport with synchronized crosshair cursor & linked zoom."""
+"""OmniPC-style C-Scan (Top View / Weld Map) viewport with Video Smooth, Linear PAUT support & VI/EN i18n."""
 
 from __future__ import annotations
 
@@ -9,20 +9,34 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from opennde_studio.dsp.colormaps import get_lut, is_light_palette
 from opennde_studio.dsp.gates import CScanResult
+from opennde_studio.dsp.smoothing import anisotropic_diffusion_peak_preserving
+from opennde_studio.i18n import i18n, tr
+
+_AXIS_KIND_TO_I18N: dict[str, str] = {
+    "angle": "axis.beam_angle",
+    "v_mm": "axis.index_v_mm",
+    "u_mm": "axis.offset_u_mm",
+    "beam_index": "axis.beam_num",
+    "channel": "axis.channel",
+}
 
 
 class CScanView(QWidget):
-    """Top-view C-Scan weld amplitude/TOF map with interactive linked crosshairs."""
+    """Top-view C-Scan weld amplitude/TOF map with peak-preserving Anisotropic Diffusion & linked crosshairs."""
 
     cursor_selected = Signal(int, int)  # (scan_idx, secondary_idx)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._cscan: CScanResult | None = None
+        self._group_name = ""
+        self._gate_desc = "Gate A"
         self._mode = "peak"  # "peak" | "tof"
         self._palette_name = "OmniScan Classic (White BG)"
+        self._video_smooth = True
         self._full_bounds: tuple[float, float, float, float] | None = None
         self._build_ui()
+        i18n.language_changed.connect(self.retranslate_ui)
 
     def _build_ui(self) -> None:
         lay = QVBoxLayout(self)
@@ -33,7 +47,7 @@ class CScanView(QWidget):
         hdr.setStyleSheet("background-color: #101D2E; border-bottom: 1px solid #223854;")
         h_lay = QHBoxLayout(hdr)
         h_lay.setContentsMargins(8, 3, 8, 3)
-        self.title_label = QLabel("C-SCAN (Weld Map / Top View)")
+        self.title_label = QLabel(tr("view.cscan_default"))
         self.title_label.setStyleSheet("color: #E2EEF9; font-weight: 700; font-size: 11px;")
         self.info_label = QLabel("")
         self.info_label.setStyleSheet("color: #8CA8C7; font-size: 10px;")
@@ -75,13 +89,20 @@ class CScanView(QWidget):
         self.plot.scene().sigMouseClicked.connect(self._on_mouse_clicked)
         lay.addWidget(self.plot)
 
+    def _secondary_axis_text(self) -> str:
+        if self._cscan is None:
+            return tr("axis.beam_angle")
+        key = _AXIS_KIND_TO_I18N.get(self._cscan.secondary_axis_kind)
+        return tr(key) if key else self._cscan.secondary_label
+
     def _apply_theme(self, palette_name: str) -> None:
         light = is_light_palette(palette_name)
-        sec_label = self._cscan.secondary_label if self._cscan is not None else "Beam Angle (°)"
+        sec_label = self._secondary_axis_text()
+        scan_label = tr("axis.scan_mm")
         if light:
             self.plot.setBackground("#FFFFFF")
             self.plot.setLabel("left", sec_label, color="#1B5E20")
-            self.plot.setLabel("bottom", "Scan Position (mm)", color="#4A148C")
+            self.plot.setLabel("bottom", scan_label, color="#4A148C")
             self.plot.getAxis("left").setPen(pg.mkPen("#2E7D32"))
             self.plot.getAxis("bottom").setPen(pg.mkPen("#5E35B1"))
             self.plot.getAxis("left").setTextPen("#1E293B")
@@ -91,7 +112,7 @@ class CScanView(QWidget):
         else:
             self.plot.setBackground("#000000")
             self.plot.setLabel("left", sec_label, color="#9CE67E")
-            self.plot.setLabel("bottom", "Scan Position (mm)", color="#B9A0F8")
+            self.plot.setLabel("bottom", scan_label, color="#B9A0F8")
             self.plot.getAxis("left").setPen(pg.mkPen("#3DB85C"))
             self.plot.getAxis("bottom").setPen(pg.mkPen("#8C6EE6"))
             self.plot.getAxis("left").setTextPen("#A8E6B8")
@@ -100,9 +121,32 @@ class CScanView(QWidget):
             self.h_line.setPen(pg.mkPen("#39D0FF", width=1.4))
         self.img_item.setLookupTable(get_lut(palette_name))
 
+    def retranslate_ui(self, _lang: str = "") -> None:
+        self._apply_theme(self._palette_name)
+        if self._cscan is None:
+            self.title_label.setText(tr("view.cscan_default"))
+        else:
+            self._refresh_header()
+
+    def _refresh_header(self) -> None:
+        if self._cscan is None:
+            return
+        cs = self._cscan
+        dropouts = int(np.sum(~cs.has_data_mask[:, 0])) if cs.has_data_mask.size else 0
+        smooth_tag = tr("view.smooth_tag") if self._video_smooth else ""
+        self.title_label.setText(f"C-SCAN  ({self._group_name} — {self._gate_desc}){smooth_tag}")
+        span_mm = float(cs.scan_coords_mm[-1] - cs.scan_coords_mm[0]) if cs.scan_coords_mm.size > 1 else 0.0
+        self.info_label.setText(tr("view.cscan_info", length=span_mm, dropouts=dropouts))
+
     def set_palette(self, palette_name: str) -> None:
         self._palette_name = palette_name
         self._apply_theme(palette_name)
+
+    def set_video_smooth(self, enabled: bool) -> None:
+        self._video_smooth = bool(enabled)
+        if self._cscan is not None:
+            self._refresh_header()
+            self._render_current(reset_range=False)
 
     def set_display_mode(self, mode: str) -> None:
         self._mode = mode
@@ -118,12 +162,10 @@ class CScanView(QWidget):
         reset_range: bool = True,
     ) -> None:
         self._cscan = cscan
+        self._group_name = group_name
+        self._gate_desc = gate_desc
         self._apply_theme(self._palette_name)
-        dropouts = int(np.sum(~cscan.has_data_mask[:, 0])) if cscan.has_data_mask.size else 0
-        self.title_label.setText(f"C-SCAN  ({group_name} — {gate_desc})")
-        self.info_label.setText(
-            f"Length: {cscan.scan_coords_mm[-1] - cscan.scan_coords_mm[0]:.1f} mm  |  Drop-outs: {dropouts}"
-        )
+        self._refresh_header()
         self._render_current(reset_range=reset_range)
 
     def _render_current(self, *, reset_range: bool = True) -> None:
@@ -135,18 +177,45 @@ class CScanView(QWidget):
             lo, hi = (float(np.percentile(finite, 2)), float(np.percentile(finite, 98))) if finite.size else (0.0, 30.0)
             if hi <= lo:
                 hi = lo + 1.0
-            self.img_item.setImage(np.nan_to_num(raw, nan=lo), autoLevels=False)
-            self.img_item.setLevels((lo, hi))
+            disp = (
+                anisotropic_diffusion_peak_preserving(raw, n_iter=5, kappa=None, peak_protect_floor=None)
+                if self._video_smooth
+                else raw
+            )
+            img = np.nan_to_num(disp, nan=lo)
+            levels = (lo, hi)
         else:
             raw = cs.peak_amp_pct
-            self.img_item.setImage(np.nan_to_num(raw, nan=0.0), autoLevels=False)
-            self.img_item.setLevels((0.0, 100.0))
+            disp = (
+                anisotropic_diffusion_peak_preserving(
+                    raw, n_iter=8, kappa=22.0, gamma=0.16, peak_protect_floor=15.0
+                )
+                if self._video_smooth
+                else raw
+            )
+            img = np.nan_to_num(disp, nan=0.0)
+            levels = (0.0, 100.0)
 
         x0 = float(cs.scan_coords_mm[0])
         x1 = float(cs.scan_coords_mm[-1]) if cs.scan_coords_mm.size > 1 else x0 + 1.0
+        if x1 < x0:
+            img = img[::-1, :]
+            x0, x1 = x1, x0
+        if abs(x1 - x0) < 1e-6:
+            x0, x1 = x0 - 0.5, x0 + 0.5
+
         y0 = float(cs.secondary_coords[0])
         y1 = float(cs.secondary_coords[-1]) if cs.secondary_coords.size > 1 else y0 + 1.0
-        self.img_item.setRect(QRectF(x0, y0, max(1e-3, x1 - x0), max(1e-3, y1 - y0)))
+        # Handle descending Linear/Sectorial secondary coords (e.g. +15 mm -> -15 mm) cleanly!
+        if y1 < y0:
+            img = img[:, ::-1]
+            y0, y1 = y1, y0
+        if abs(y1 - y0) < 1e-6:
+            y0, y1 = y0 - 0.5, y0 + 0.5
+
+        self.img_item.setImage(img, autoLevels=False)
+        self.img_item.setLevels(levels)
+        self.img_item.setRect(QRectF(x0, y0, x1 - x0, y1 - y0))
         self._full_bounds = (x0, x1, y0, y1)
         if reset_range:
             self.reset_zoom()

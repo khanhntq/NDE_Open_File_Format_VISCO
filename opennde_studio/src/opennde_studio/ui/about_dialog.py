@@ -33,6 +33,7 @@ from opennde_studio import (
     __version__,
     __website__,
 )
+from opennde_studio.i18n import get_language, tr
 
 
 def _find_legal_file(filename: str) -> Path | None:
@@ -138,10 +139,7 @@ class AboutDialog(QDialog):
         title_row.addWidget(badge)
         h_lay.addLayout(title_row)
 
-        sub_lbl = QLabel(
-            "Phần mềm phân tích, trực quan hóa & gộp dữ liệu siêu âm mối hàn theo chuẩn mở "
-            f"NDE Open File Format v{__nde_target_version__}"
-        )
+        sub_lbl = QLabel(tr("about.subtitle", ver=__nde_target_version__))
         sub_lbl.setStyleSheet("color: #B4CCE6; font-size: 12px; border: none;")
         sub_lbl.setWordWrap(True)
         h_lay.addWidget(sub_lbl)
@@ -149,9 +147,9 @@ class AboutDialog(QDialog):
 
         # --- Tabs ---
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_overview_tab(), "Giới thiệu && VISCO")
-        self.tabs.addTab(self._build_license_notice_tab(), "License && Notice")
-        self.tabs.addTab(self._build_third_party_tab(), "Third-Party OSS (LGPLv3)")
+        self.tabs.addTab(self._build_overview_tab(), tr("about.tab_overview"))
+        self.tabs.addTab(self._build_license_notice_tab(), tr("about.tab_license"))
+        self.tabs.addTab(self._build_third_party_tab(), tr("about.tab_oss"))
         root.addWidget(self.tabs, stretch=1)
 
         # --- Footer Actions ---
@@ -172,7 +170,7 @@ class AboutDialog(QDialog):
 
         btn_row.addStretch(1)
 
-        close_btn = QPushButton("Đóng")
+        close_btn = QPushButton(tr("about.btn_close"))
         close_btn.setObjectName("PrimaryAction")
         close_btn.setMinimumWidth(96)
         close_btn.clicked.connect(self.accept)
@@ -190,6 +188,8 @@ class AboutDialog(QDialog):
         lay.setContentsMargins(10, 10, 10, 10)
         lay.setSpacing(10)
 
+        is_en = get_language() == "en"
+
         # Card 1: VISCO Company Profile
         visco_card = QFrame()
         visco_card.setStyleSheet(
@@ -199,27 +199,48 @@ class AboutDialog(QDialog):
         vc_lay.setContentsMargins(12, 10, 12, 10)
         vc_lay.setSpacing(6)
 
-        vc_hdr = QLabel("Đơn vị phát triển & duy trì — VISCO")
+        vc_hdr = QLabel(
+            "Developer & Maintainer — VISCO" if is_en else "Đơn vị phát triển & duy trì — VISCO"
+        )
         vc_hdr.setStyleSheet("color: #60B3FF; font-size: 13px; font-weight: 700; border: none;")
         vc_lay.addWidget(vc_hdr)
 
-        vc_body = QLabel(
-            f"<b>Công ty TNHH Giải pháp Kiểm định Việt Nam (VISCO)</b><br>"
-            f"<i>{__company_full__}</i><br><br>"
-            "Thành lập từ năm <b>2000</b>, <b>VISCO</b> là đơn vị tiên phong trong lĩnh vực "
-            "<b>Kiểm tra Không phá hủy (NDT)</b> tại Việt Nam với phương châm "
-            "<i>\"Logo trái tim, tư vấn có tâm, giải pháp xứng tầm!\"</i>.<br><br>"
-            "• <b>Thiết bị &amp; Giải pháp NDT/DT/RVI/XRF:</b> Cung cấp đồng bộ hệ thống kiểm tra siêu âm "
-            "truyền thống (UT), Phased Array (PAUT), TOFD, FMC/TFM, dòng xoáy (ECT/ECA), nội soi công nghiệp "
-            "(RVI), phân tích thành phần vật liệu (XRF/XRD) và thử nghiệm cơ lý (DT).<br>"
-            "• <b>Đào tạo &amp; Hỗ trợ kỹ thuật:</b> Đào tạo, chuyển giao quy trình kiểm tra mối hàn công nghiệp "
-            "và tư vấn tối ưu hóa ứng dụng NDT cho dầu khí, năng lượng, kết cấu thép, hàng hải và đóng tàu.<br>"
-            "• <b>Hiệu chuẩn ISO/IEC 17025 (VILAS-431):</b> Phòng thí nghiệm hiệu chuẩn thiết bị NDT đạt chuẩn "
-            "quốc tế, đảm bảo độ tin cậy phép đo theo tiêu chuẩn công nghiệp.<br><br>"
-            f"<b>Website:</b> <a style='color:#60B3FF;' href='{__website__}'>{__website__}</a> &nbsp;|&nbsp; "
-            f"<b>Email:</b> <a style='color:#60B3FF;' href='mailto:{__email__}'>{__email__}</a><br>"
-            "<b>Trụ sở:</b> Số 60 phố Võng Thị, quận Tây Hồ, TP. Hà Nội, Việt Nam."
-        )
+        if is_en:
+            vc_html = (
+                f"<b>{__company_full__} (VISCO)</b><br>"
+                "<i>Công ty TNHH Giải pháp Kiểm định Việt Nam</i><br><br>"
+                "Founded in <b>2000</b>, <b>VISCO</b> is a pioneer in <b>Non-Destructive Testing (NDT)</b> "
+                "in Vietnam with the philosophy <i>\"Heart logo, dedicated consulting, worthy solutions!\"</i>.<br><br>"
+                "• <b>NDT/DT/RVI/XRF Systems &amp; Solutions:</b> Conventional UT, Phased Array (PAUT), "
+                "TOFD, FMC/TFM, Eddy Current (ECT/ECA), Remote Visual Inspection (RVI), Material Analysis (XRF/XRD), "
+                "and Destructive Testing (DT).<br>"
+                "• <b>Training &amp; Technical Support:</b> Industrial weld inspection training, procedure transfer, "
+                "and NDT application consulting for Oil &amp; Gas, Power, Steel Structures, Marine &amp; Shipbuilding.<br>"
+                "• <b>ISO/IEC 17025 Calibration (VILAS-431):</b> Internationally accredited NDT calibration laboratory "
+                "ensuring reliable measurements under industrial standards.<br><br>"
+                f"<b>Website:</b> <a style='color:#60B3FF;' href='{__website__}'>{__website__}</a> &nbsp;|&nbsp; "
+                f"<b>Email:</b> <a style='color:#60B3FF;' href='mailto:{__email__}'>{__email__}</a><br>"
+                "<b>Headquarters:</b> No. 60 Vong Thi Street, Tay Ho District, Hanoi, Vietnam."
+            )
+        else:
+            vc_html = (
+                f"<b>Công ty TNHH Giải pháp Kiểm định Việt Nam (VISCO)</b><br>"
+                f"<i>{__company_full__}</i><br><br>"
+                "Thành lập từ năm <b>2000</b>, <b>VISCO</b> là đơn vị tiên phong trong lĩnh vực "
+                "<b>Kiểm tra Không phá hủy (NDT)</b> tại Việt Nam với phương châm "
+                "<i>\"Logo trái tim, tư vấn có tâm, giải pháp xứng tầm!\"</i>.<br><br>"
+                "• <b>Thiết bị &amp; Giải pháp NDT/DT/RVI/XRF:</b> Cung cấp đồng bộ hệ thống kiểm tra siêu âm "
+                "truyền thống (UT), Phased Array (PAUT), TOFD, FMC/TFM, dòng xoáy (ECT/ECA), nội soi công nghiệp "
+                "(RVI), phân tích thành phần vật liệu (XRF/XRD) và thử nghiệm cơ lý (DT).<br>"
+                "• <b>Đào tạo &amp; Hỗ trợ kỹ thuật:</b> Đào tạo, chuyển giao quy trình kiểm tra mối hàn công nghiệp "
+                "và tư vấn tối ưu hóa ứng dụng NDT cho dầu khí, năng lượng, kết cấu thép, hàng hải và đóng tàu.<br>"
+                "• <b>Hiệu chuẩn ISO/IEC 17025 (VILAS-431):</b> Phòng thí nghiệm hiệu chuẩn thiết bị NDT đạt chuẩn "
+                "quốc tế, đảm bảo độ tin cậy phép đo theo tiêu chuẩn công nghiệp.<br><br>"
+                f"<b>Website:</b> <a style='color:#60B3FF;' href='{__website__}'>{__website__}</a> &nbsp;|&nbsp; "
+                f"<b>Email:</b> <a style='color:#60B3FF;' href='mailto:{__email__}'>{__email__}</a><br>"
+                "<b>Trụ sở:</b> Số 60 phố Võng Thị, quận Tây Hồ, TP. Hà Nội, Việt Nam."
+            )
+        vc_body = QLabel(vc_html)
         vc_body.setWordWrap(True)
         vc_body.setOpenExternalLinks(True)
         vc_body.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
@@ -236,28 +257,53 @@ class AboutDialog(QDialog):
         fc_lay.setContentsMargins(12, 10, 12, 10)
         fc_lay.setSpacing(6)
 
-        fc_hdr = QLabel("Nguồn gốc bản Fork & Tuyên bố Bản quyền / Nhãn hiệu (Evident)")
+        fc_hdr = QLabel(
+            "Upstream Fork Attribution & Evident Copyright / Trademark Notice"
+            if is_en
+            else "Nguồn gốc bản Fork & Tuyên bố Bản quyền / Nhãn hiệu (Evident)"
+        )
         fc_hdr.setStyleSheet("color: #34D399; font-size: 13px; font-weight: 700; border: none;")
         fc_lay.addWidget(fc_hdr)
 
-        fc_body = QLabel(
-            f"• <b>Bản Fork Độc Lập:</b> Kho mã nguồn "
-            f"<a style='color:#60B3FF;' href='{__fork_repo__}'>khanhntq/NDE_Open_File_Format_VISCO</a> "
-            f"là bản fork phát triển độc lập từ kho đặc tả gốc "
-            f"<a style='color:#60B3FF;' href='{__upstream_repo__}'>Evident-Industrial/NDE_Open_File_Format</a> "
-            f"(<a style='color:#60B3FF;' href='https://ndeformat.com/'>ndeformat.com</a>).<br>"
-            "• <b>Bản quyền gốc MIT License:</b> Đặc tả NDE Open File Format, tài liệu và JSON Schemas "
-            "(<code>Properties-Schema-4.4.0.json</code>, <code>Setup-Schema-4.4.0.json</code>) có bản quyền "
-            "<b>Copyright (c) 2025 Evident</b> theo giấy phép <b>MIT License</b> và được giữ nguyên vẹn.<br>"
-            "• <b>Tính độc lập &amp; Nhãn hiệu:</b> <b>OpenNDE Studio</b> do <b>VISCO</b> phát triển độc lập, "
-            "<b>KHÔNG phải</b> phần mềm chính thức và không có quan hệ tài trợ hay chứng thực từ Evident Corporation. "
-            "Các nhãn hiệu <i>Evident®, OmniScan™, OmniPC™, WeldSight™, MXU™, PipeWIZARD™, AeroView™, NORTEC™, "
-            "UNIS™</i> thuộc sở hữu của Evident Corporation hoặc công ty liên kết và chỉ được nêu nhằm mô tả "
-            "khả năng tương thích định dạng tệp mở <code>.nde</code>.<br>"
-            "• <b>Tuân thủ phân phối nhị phân (GNU LGPL v3):</b> Bộ cài Windows sử dụng <b>PySide6 / Qt 6</b> "
-            "dưới dạng thư viện liên kết động (<code>onedir</code>) có thể thay thế theo LGPLv3; xem chi tiết tại "
-            "tab <i>Third-Party OSS (LGPLv3)</i>."
-        )
+        if is_en:
+            fc_html = (
+                f"• <b>Independent Fork:</b> Repository "
+                f"<a style='color:#60B3FF;' href='{__fork_repo__}'>khanhntq/NDE_Open_File_Format_VISCO</a> "
+                f"is an independent fork of "
+                f"<a style='color:#60B3FF;' href='{__upstream_repo__}'>Evident-Industrial/NDE_Open_File_Format</a> "
+                f"(<a style='color:#60B3FF;' href='https://ndeformat.com/'>ndeformat.com</a>).<br>"
+                "• <b>Upstream MIT License:</b> The NDE Open File Format specification, documentation, and JSON Schemas "
+                "(<code>Properties-Schema-4.4.0.json</code>, <code>Setup-Schema-4.4.0.json</code>) remain "
+                "<b>Copyright (c) 2025 Evident</b> under the <b>MIT License</b>.<br>"
+                "• <b>Independence &amp; Trademarks:</b> <b>OpenNDE Studio</b> is independently developed by <b>VISCO</b> "
+                "and is <b>NOT</b> an official Evident product, nor sponsored or endorsed by Evident Corporation. "
+                "<i>Evident®, OmniScan™, OmniPC™, WeldSight™, MXU™, PipeWIZARD™, AeroView™, NORTEC™, "
+                "UNIS™</i> are trademarks of Evident Corporation or its affiliates, cited solely to describe "
+                "<code>.nde</code> open file format interoperability.<br>"
+                "• <b>Binary Distribution Compliance (GNU LGPL v3):</b> Windows builds bundle <b>PySide6 / Qt 6</b> "
+                "as dynamically linked libraries (<code>onedir</code>) replaceable per LGPLv3; see "
+                "<i>Third-Party OSS (LGPLv3)</i>."
+            )
+        else:
+            fc_html = (
+                f"• <b>Bản Fork Độc Lập:</b> Kho mã nguồn "
+                f"<a style='color:#60B3FF;' href='{__fork_repo__}'>khanhntq/NDE_Open_File_Format_VISCO</a> "
+                f"là bản fork phát triển độc lập từ kho đặc tả gốc "
+                f"<a style='color:#60B3FF;' href='{__upstream_repo__}'>Evident-Industrial/NDE_Open_File_Format</a> "
+                f"(<a style='color:#60B3FF;' href='https://ndeformat.com/'>ndeformat.com</a>).<br>"
+                "• <b>Bản quyền gốc MIT License:</b> Đặc tả NDE Open File Format, tài liệu và JSON Schemas "
+                "(<code>Properties-Schema-4.4.0.json</code>, <code>Setup-Schema-4.4.0.json</code>) có bản quyền "
+                "<b>Copyright (c) 2025 Evident</b> theo giấy phép <b>MIT License</b> và được giữ nguyên vẹn.<br>"
+                "• <b>Tính độc lập &amp; Nhãn hiệu:</b> <b>OpenNDE Studio</b> do <b>VISCO</b> phát triển độc lập, "
+                "<b>KHÔNG phải</b> phần mềm chính thức và không có quan hệ tài trợ hay chứng thực từ Evident Corporation. "
+                "Các nhãn hiệu <i>Evident®, OmniScan™, OmniPC™, WeldSight™, MXU™, PipeWIZARD™, AeroView™, NORTEC™, "
+                "UNIS™</i> thuộc sở hữu của Evident Corporation hoặc công ty liên kết và chỉ được nêu nhằm mô tả "
+                "khả năng tương thích định dạng tệp mở <code>.nde</code>.<br>"
+                "• <b>Tuân thủ phân phối nhị phân (GNU LGPL v3):</b> Bộ cài Windows sử dụng <b>PySide6 / Qt 6</b> "
+                "dưới dạng thư viện liên kết động (<code>onedir</code>) có thể thay thế theo LGPLv3; xem chi tiết tại "
+                "tab <i>Third-Party OSS (LGPLv3)</i>."
+            )
+        fc_body = QLabel(fc_html)
         fc_body.setWordWrap(True)
         fc_body.setOpenExternalLinks(True)
         fc_body.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)

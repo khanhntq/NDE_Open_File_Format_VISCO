@@ -1,24 +1,34 @@
-"""OmniPC-style Vertical A-Scan viewport (Y = Depth/Time downward, X = Amplitude %) with white/dark theme & linked zoom."""
+"""OmniPC-style Vertical A-Scan viewport (Y = Depth mm / Time µs, X = Amplitude %) with Peak Amplitude Label & VI/EN i18n.
+
+Always displays raw unsmoothed A-Scan waveform data (never altered by Video Smooth).
+"""
 
 from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from opennde_studio.dsp.colormaps import is_light_palette
+from opennde_studio.i18n import i18n, tr
 
 
 class AScanView(QWidget):
-    """Real-time vertical ultrasonic A-Scan waveform (Amplitude % on X, Depth mm / Time µs on Y)."""
+    """Vertical OmniPC A-Scan waveform plot with Depth (left) / Time (right) Y-axes, Amplitude X-axis & Peak Text Label."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._palette_name = "OmniScan Classic (White BG)"
         self._full_x_bounds: tuple[float, float] = (0.0, 115.0)
-        self._full_y_bounds: tuple[float, float] = (0.0, 30.0)
+        self._full_y_bounds: tuple[float, float] = (0.0, 25.0)
+        self._last_group_name = ""
+        self._last_angle_deg = 0.0
+        self._last_scan_mm = 0.0
+        self._last_has_data = True
         self._build_ui()
+        i18n.language_changed.connect(self.retranslate_ui)
 
     def _build_ui(self) -> None:
         lay = QVBoxLayout(self)
@@ -29,7 +39,7 @@ class AScanView(QWidget):
         hdr.setStyleSheet("background-color: #101D2E; border-bottom: 1px solid #223854;")
         h_lay = QHBoxLayout(hdr)
         h_lay.setContentsMargins(8, 3, 8, 3)
-        self.title_label = QLabel("A-SCAN")
+        self.title_label = QLabel(tr("view.ascan_default"))
         self.title_label.setStyleSheet("color: #E2EEF9; font-weight: 700; font-size: 11px;")
         self.info_label = QLabel("")
         self.info_label.setStyleSheet("color: #8CA8C7; font-size: 10px;")
@@ -41,72 +51,104 @@ class AScanView(QWidget):
         self.plot = pg.PlotWidget()
         self.plot.showGrid(x=True, y=True, alpha=0.20)
         self.plot.invertY(True)
-        self.plot.showAxis("right", True)
         self.plot.getAxis("left").setWidth(56)
-        self.plot.getAxis("right").setWidth(48)
         self.plot.getAxis("left").enableAutoSIPrefix(False)
-        self.plot.getAxis("right").enableAutoSIPrefix(False)
         self.plot.getAxis("bottom").enableAutoSIPrefix(False)
+        self.plot.showAxis("right", True)
+        self.plot.getAxis("right").setWidth(46)
+        self.plot.getAxis("right").enableAutoSIPrefix(False)
 
-        self.curve = self.plot.plot(pen=pg.mkPen("#0047B3", width=1.45))
-        self.gate_a_line = self.plot.plot(pen=pg.mkPen("#D92020", width=2.2))
-        self.gate_b_line = self.plot.plot(
-            pen=pg.mkPen("#15803D", width=1.8, style=Qt.PenStyle.DashLine)
-        )
-
-        # Horizontal shaded Gate A band spanning depth range [y0, y1]
+        # Gate A shaded horizontal depth band + vertical threshold bar
         self.gate_a_region = pg.LinearRegionItem(
-            values=(2.0, 10.0),
+            values=(0.0, 0.0),
             orientation="horizontal",
-            brush=pg.mkBrush(220, 38, 38, 22),
-            pen=pg.mkPen(220, 38, 38, 95),
             movable=False,
+            brush=pg.mkBrush(220, 38, 38, 22),
+            pen=pg.mkPen(220, 38, 38, 90, width=1.0),
         )
+        self.gate_a_region.setVisible(False)
         self.plot.addItem(self.gate_a_region)
 
+        # Raw unsmoothed A-Scan waveform trace (X = Amplitude %, Y = Depth mm)
+        self.curve = self.plot.plot(pen=pg.mkPen("#1D4ED8", width=1.4))
+
+        # Gate A (red vertical bar) & Gate B (green dashed vertical bar)
+        self.gate_a_line = self.plot.plot(pen=pg.mkPen("#DC2626", width=2.2))
+        self.gate_b_line = self.plot.plot(pen=pg.mkPen("#16A34A", width=1.8, style=Qt.PenStyle.DashLine))
+
+        # Peak dot & adjacent amplitude text readout
         self.peak_marker = pg.ScatterPlotItem(
-            size=9,
-            pen=pg.mkPen("#FFFFFF", width=1.3),
+            size=8,
             brush=pg.mkBrush("#DC2626"),
-            symbol="o",
+            pen=pg.mkPen("#FFFFFF", width=1.2),
         )
         self.plot.addItem(self.peak_marker)
+
+        self.peak_label = pg.TextItem("", anchor=(-0.18, 0.5))
+        lbl_font = QFont("Consolas", 9)
+        lbl_font.setBold(True)
+        self.peak_label.setFont(lbl_font)
+        self.peak_label.setZValue(30)
+        self.peak_label.setVisible(False)
+        self.plot.addItem(self.peak_label)
 
         self._apply_theme(self._palette_name)
         lay.addWidget(self.plot)
 
     def _apply_theme(self, palette_name: str) -> None:
         light = is_light_palette(palette_name)
+        depth_lbl = tr("axis.depth_mm")
+        time_lbl = tr("axis.time_us")
+        amp_lbl = tr("axis.amp_pct")
         if light:
             self.plot.setBackground("#FFFFFF")
-            self.plot.setLabel("left", "Depth (mm)", color="#1B5E20")
-            self.plot.setLabel("right", "Time (µs)", color="#0D47A1")
-            self.plot.setLabel("bottom", "Amplitude (%)", color="#4A148C")
+            self.plot.setLabel("left", depth_lbl, color="#1B5E20")
+            self.plot.setLabel("right", time_lbl, color="#334155")
+            self.plot.setLabel("bottom", amp_lbl, color="#4A148C")
             self.plot.getAxis("left").setPen(pg.mkPen("#2E7D32"))
-            self.plot.getAxis("right").setPen(pg.mkPen("#1565C0"))
+            self.plot.getAxis("right").setPen(pg.mkPen("#64748B"))
             self.plot.getAxis("bottom").setPen(pg.mkPen("#5E35B1"))
             self.plot.getAxis("left").setTextPen("#1E293B")
-            self.plot.getAxis("right").setTextPen("#1E3A8A")
+            self.plot.getAxis("right").setTextPen("#334155")
             self.plot.getAxis("bottom").setTextPen("#1E293B")
-            self.curve.setPen(pg.mkPen("#0047B3", width=1.45))
-            self.gate_a_line.setPen(pg.mkPen("#D92020", width=2.2))
+            self.curve.setPen(pg.mkPen("#1D4ED8", width=1.4))
+            self.gate_a_line.setPen(pg.mkPen("#DC2626", width=2.2))
             self.gate_b_line.setPen(pg.mkPen("#15803D", width=1.8, style=Qt.PenStyle.DashLine))
-            self.gate_a_region.setBrush(pg.mkBrush(220, 38, 38, 22))
+            self.gate_a_region.setBrush(pg.mkBrush(220, 38, 38, 20))
+            self.peak_marker.setBrush(pg.mkBrush("#DC2626"))
+            self.peak_marker.setPen(pg.mkPen("#FFFFFF", width=1.2))
+            self.peak_label.setColor("#B91C1C")
+            self.peak_label.fill = pg.mkBrush(255, 255, 255, 220)
+            self.peak_label.border = pg.mkPen("#FCA5A5", width=1.0)
         else:
             self.plot.setBackground("#000000")
-            self.plot.setLabel("left", "Depth (mm)", color="#9CE67E")
-            self.plot.setLabel("right", "Time (µs)", color="#6EC6FF")
-            self.plot.setLabel("bottom", "Amplitude (%)", color="#B9A0F8")
+            self.plot.setLabel("left", depth_lbl, color="#9CE67E")
+            self.plot.setLabel("right", time_lbl, color="#9BB5D2")
+            self.plot.setLabel("bottom", amp_lbl, color="#B9A0F8")
             self.plot.getAxis("left").setPen(pg.mkPen("#3DB85C"))
-            self.plot.getAxis("right").setPen(pg.mkPen("#2B8BE6"))
+            self.plot.getAxis("right").setPen(pg.mkPen("#5D7B9B"))
             self.plot.getAxis("bottom").setPen(pg.mkPen("#8C6EE6"))
             self.plot.getAxis("left").setTextPen("#A8E6B8")
-            self.plot.getAxis("right").setTextPen("#9BD2FF")
+            self.plot.getAxis("right").setTextPen("#9BB5D2")
             self.plot.getAxis("bottom").setTextPen("#C9B8F8")
-            self.curve.setPen(pg.mkPen("#FFE033", width=1.4))
-            self.gate_a_line.setPen(pg.mkPen("#FF4A4A", width=2.2))
-            self.gate_b_line.setPen(pg.mkPen("#32D76B", width=1.8, style=Qt.PenStyle.DashLine))
-            self.gate_a_region.setBrush(pg.mkBrush(255, 74, 74, 24))
+            self.curve.setPen(pg.mkPen("#4CC3FF", width=1.4))
+            self.gate_a_line.setPen(pg.mkPen("#FF4B4B", width=2.2))
+            self.gate_b_line.setPen(pg.mkPen("#2ECC71", width=1.8, style=Qt.PenStyle.DashLine))
+            self.gate_a_region.setBrush(pg.mkBrush(255, 75, 75, 28))
+            self.peak_marker.setBrush(pg.mkBrush("#FF3B3B"))
+            self.peak_marker.setPen(pg.mkPen("#FFFFFF", width=1.2))
+            self.peak_label.setColor("#FFE033")
+            self.peak_label.fill = pg.mkBrush(12, 22, 36, 215)
+            self.peak_label.border = pg.mkPen("#FF5252", width=1.0)
+        self.peak_label.update()
+
+    def retranslate_ui(self, _lang: str = "") -> None:
+        self._apply_theme(self._palette_name)
+        if not self._last_group_name:
+            self.title_label.setText(tr("view.ascan_default"))
+        else:
+            status_note = "" if self._last_has_data else tr("view.no_data_tag")
+            self.info_label.setText(tr("view.ascan_scan", scan=self._last_scan_mm, note=status_note))
 
     def set_palette(self, palette_name: str) -> None:
         self._palette_name = palette_name
@@ -132,9 +174,14 @@ class AScanView(QWidget):
         has_data: bool = True,
         reset_range: bool = False,
     ) -> None:
+        self._last_group_name = group_name
+        self._last_angle_deg = angle_deg
+        self._last_scan_mm = scan_mm
+        self._last_has_data = has_data
+
         self.title_label.setText(f"A-SCAN  ({group_name}  |  {angle_deg:.1f}°)")
-        status_note = "" if has_data else "  [NO DATA]"
-        self.info_label.setText(f"Scan: {scan_mm:.1f} mm{status_note}")
+        status_note = "" if has_data else tr("view.no_data_tag")
+        self.info_label.setText(tr("view.ascan_scan", scan=scan_mm, note=status_note))
 
         if us_per_mm > 0.0:
             self.plot.getAxis("right").setScale(us_per_mm)
@@ -142,17 +189,18 @@ class AScanView(QWidget):
         if not has_data or depth_mm.size == 0:
             self.curve.setData([], [])
             self.peak_marker.setData([], [])
+            self.peak_label.setVisible(False)
             return
 
-        # Vertical orientation: X = Amplitude (%), Y = Depth (mm) downward
+        # Vertical orientation: X = Raw Amplitude (%), Y = Depth (mm) downward
         self.curve.setData(amp_pct, depth_mm)
 
         peak_abs = float(np.nanmax(np.abs(amp_pct))) if amp_pct.size else 100.0
         if is_bipolar:
-            x_lim = max(105.0, min(820.0, peak_abs * 1.08))
+            x_lim = max(105.0, min(820.0, peak_abs * 1.10))
             self._full_x_bounds = (-x_lim, x_lim)
         else:
-            x_lim = max(115.0, min(820.0, peak_abs * 1.08))
+            x_lim = max(115.0, min(820.0, peak_abs * 1.12))
             self._full_x_bounds = (0.0, x_lim)
 
         d0 = float(depth_mm[0])
@@ -162,9 +210,8 @@ class AScanView(QWidget):
         if reset_range:
             self.reset_zoom()
         else:
-            # Expand X amplitude limit only if a new peak exceeds current X view right bound
             cur_x0, cur_x1 = self.plot.viewRange()[0]
-            if not is_bipolar and peak_abs > cur_x1 * 0.98 and cur_x0 <= 1.0:
+            if not is_bipolar and peak_abs > cur_x1 * 0.96 and cur_x0 <= 1.0:
                 self.plot.setXRange(0.0, x_lim, padding=0.02)
 
         if gate_a_depth is not None:
@@ -183,6 +230,17 @@ class AScanView(QWidget):
             self.gate_b_line.setData([], [])
 
         if peak_pt is not None:
-            self.peak_marker.setData([peak_pt[0]], [peak_pt[1]])
+            p_amp, p_dep = float(peak_pt[0]), float(peak_pt[1])
+            self.peak_marker.setData([p_amp], [p_dep])
+            self.peak_label.setText(f"{p_amp:.1f}%")
+            # Smart anchor so peak label never clips off the right border of the A-Scan plot!
+            x_hi = max(self._full_x_bounds[1], float(self.plot.viewRange()[0][1]))
+            if p_amp >= x_hi * 0.68:
+                self.peak_label.setAnchor((1.14, 0.5))
+            else:
+                self.peak_label.setAnchor((-0.18, 0.5))
+            self.peak_label.setPos(p_amp, p_dep)
+            self.peak_label.setVisible(True)
         else:
             self.peak_marker.setData([], [])
+            self.peak_label.setVisible(False)

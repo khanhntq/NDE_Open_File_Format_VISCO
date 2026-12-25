@@ -116,6 +116,9 @@ class MergeWorkspace(QWidget):
         self._suppress_table_signals = False
 
         self._build_ui()
+        from opennde_studio.i18n import i18n
+
+        i18n.language_changed.connect(self.retranslate_ui)
 
     def close_all_readers(self) -> None:
         for r in self._readers:
@@ -127,6 +130,8 @@ class MergeWorkspace(QWidget):
         self._plan = None
 
     def _build_ui(self) -> None:
+        from opennde_studio.i18n import tr
+
         root = QHBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
         root.setSpacing(8)
@@ -141,33 +146,28 @@ class MergeWorkspace(QWidget):
         tb = QHBoxLayout()
         tb.setSpacing(5)
 
-        btn_add = QPushButton("+ Add Files (.nde)")
-        btn_add.setObjectName("PrimaryAction")
-        btn_add.clicked.connect(self._on_add_files_clicked)
-        tb.addWidget(btn_add)
+        self.btn_add = QPushButton(tr("merge.btn_add"))
+        self.btn_add.setObjectName("PrimaryAction")
+        self.btn_add.clicked.connect(self._on_add_files_clicked)
+        tb.addWidget(self.btn_add)
 
-        btn_demo_dual = QPushButton("Demo Dual-Sided (90° && 270°)")
-        btn_demo_dual.setToolTip("Nạp 2 file quét 2 phía mối hàn (Skew 90° & 270°) cùng điểm xuất phát 0.0 mm")
-        btn_demo_dual.clicked.connect(self.load_demo_dual_sided_weld)
-        tb.addWidget(btn_demo_dual)
+        self.btn_demo_dual = QPushButton(tr("merge.btn_demo_dual"))
+        self.btn_demo_dual.clicked.connect(self.load_demo_dual_sided_weld)
+        tb.addWidget(self.btn_demo_dual)
 
-        btn_demo_seq = QPushButton("Demo Sequential (2-Pass)")
-        btn_demo_seq.setToolTip("Nạp 2 file quét nối tiếp 1 phía mối hàn (Pass 1 Xuôi + Pass 2 Ngược, chồng lấn 50 mm)")
-        btn_demo_seq.clicked.connect(self.load_demo_two_pass_weld)
-        tb.addWidget(btn_demo_seq)
+        self.btn_demo_seq = QPushButton(tr("merge.btn_demo_seq"))
+        self.btn_demo_seq.clicked.connect(self.load_demo_two_pass_weld)
+        tb.addWidget(self.btn_demo_seq)
 
-        btn_same_start = QPushButton("Align Same Start")
-        btn_same_start.setToolTip("Đưa tất cả các file về cùng điểm xuất phát (mặc định cho quét 2 phía 90°/270°)")
-        btn_same_start.clicked.connect(self.align_same_start)
-        tb.addWidget(btn_same_start)
+        self.btn_same_start = QPushButton(tr("merge.btn_same_start"))
+        self.btn_same_start.clicked.connect(self.align_same_start)
+        tb.addWidget(self.btn_same_start)
 
-        btn_chain = QPushButton("Chain End-to-End")
-        btn_chain.setToolTip("Xếp nối tiếp các file theo Scan Offset để ghép dài mối hàn")
-        btn_chain.clicked.connect(self.chain_end_to_end)
-        tb.addWidget(btn_chain)
+        self.btn_chain = QPushButton(tr("merge.btn_chain"))
+        self.btn_chain.clicked.connect(self.chain_end_to_end)
+        tb.addWidget(self.btn_chain)
 
-        self.btn_auto_align = QPushButton("Auto-Align")
-        self.btn_auto_align.setToolTip("Tự động dò độ lệch Scan Offset cho 2 đoạn quét có vùng chồng lấn")
+        self.btn_auto_align = QPushButton(tr("merge.btn_auto_align"))
         self.btn_auto_align.clicked.connect(self.auto_align_overlaps)
         tb.addWidget(self.btn_auto_align)
 
@@ -181,9 +181,9 @@ class MergeWorkspace(QWidget):
         btn_down.clicked.connect(lambda: self._move_selected(+1))
         tb.addWidget(btn_down)
 
-        btn_rm = QPushButton("Remove")
-        btn_rm.clicked.connect(self._remove_selected)
-        tb.addWidget(btn_rm)
+        self.btn_rm = QPushButton(tr("merge.btn_remove"))
+        self.btn_rm.clicked.connect(self._remove_selected)
+        tb.addWidget(self.btn_rm)
 
         tb.addStretch(1)
         left_lay.addLayout(tb)
@@ -191,23 +191,21 @@ class MergeWorkspace(QWidget):
         # 3-Tier Vertical Splitter
         v_split = QSplitter(Qt.Orientation.Vertical)
 
-        # Tier 1: Scan Segments Queue Table (with editable Scan Offset & Skew °!)
-        t1_box = QGroupBox(
-            "1. Scan Segments Queue (Mặc định cùng điểm bắt đầu — Chỉnh Skew (°) cho quét 2 phía hoặc Scan Offset để nối tiếp)"
-        )
-        t1_lay = QVBoxLayout(t1_box)
+        # Tier 1: Scan Segments Queue Table
+        self.t1_box = QGroupBox(tr("merge.t1_title"))
+        t1_lay = QVBoxLayout(self.t1_box)
         t1_lay.setContentsMargins(6, 12, 6, 6)
         self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels(
             [
-                "#",
-                "File Name",
-                "Effective Range (mm)",
-                "Scan Offset (mm)",
-                "Skew (°)",
-                "Reverse Scan",
-                "Format",
-                "Output Group / Status",
+                tr("merge.col_idx"),
+                tr("merge.col_file"),
+                tr("merge.col_range"),
+                tr("merge.col_offset"),
+                tr("merge.col_skew"),
+                tr("merge.col_rev"),
+                tr("merge.col_fmt"),
+                tr("merge.col_status"),
             ]
         )
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -224,35 +222,35 @@ class MergeWorkspace(QWidget):
         hdr.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
         t1_lay.addWidget(self.table)
-        v_split.addWidget(t1_box)
+        v_split.addWidget(self.t1_box)
 
         # Tier 2: C-Scan Alignment & Overlap Timeline
-        t2_box = QGroupBox("2. C-Scan Alignment && Overlap Timeline (Căn chỉnh tọa độ các lần quét / phía quét)")
-        t2_lay = QVBoxLayout(t2_box)
+        self.t2_box = QGroupBox(tr("merge.t2_title"))
+        t2_lay = QVBoxLayout(self.t2_box)
         t2_lay.setContentsMargins(6, 12, 6, 6)
         self.timeline_plot = pg.PlotWidget()
         self.timeline_plot.setBackground("#000000")
         self.timeline_plot.showGrid(x=True, y=False, alpha=0.22)
-        self.timeline_plot.setLabel("bottom", "Unified Weld Scan Coordinate (mm)", color="#B9A0F8")
-        self.timeline_plot.setLabel("left", "Scan Pass", color="#9CE67E")
+        self.timeline_plot.setLabel("bottom", tr("merge.timeline_x"), color="#B9A0F8")
+        self.timeline_plot.setLabel("left", tr("merge.timeline_y"), color="#9CE67E")
         self.timeline_plot.getAxis("bottom").enableAutoSIPrefix(False)
         self.timeline_plot.getAxis("bottom").setPen(pg.mkPen("#8C6EE6"))
         self.timeline_plot.getAxis("left").setPen(pg.mkPen("#3DB85C"))
         self.timeline_plot.setMinimumHeight(175)
         t2_lay.addWidget(self.timeline_plot)
-        v_split.addWidget(t2_box)
+        v_split.addWidget(self.t2_box)
 
-        # Tier 3: Live Merged Weld Preview (Unified C-Scan + Dual-Sided S-Scan Cross-Section)
-        t3_box = QGroupBox("3. Live Merged Weld Preview (C-Scan Hợp nhất && Mặt cắt S-Scan Đồng thời 2 Phía)")
-        t3_lay = QHBoxLayout(t3_box)
+        # Tier 3: Live Merged Weld Preview
+        self.t3_box = QGroupBox(tr("merge.t3_title"))
+        t3_lay = QHBoxLayout(self.t3_box)
         t3_lay.setContentsMargins(6, 12, 6, 6)
         t3_split = QSplitter(Qt.Orientation.Horizontal)
 
         self.preview_cscan_plot = pg.PlotWidget()
         self.preview_cscan_plot.setBackground("#000000")
         self.preview_cscan_plot.showGrid(x=True, y=True, alpha=0.18)
-        self.preview_cscan_plot.setLabel("bottom", "Merged Weld Position (mm)", color="#B9A0F8")
-        self.preview_cscan_plot.setLabel("left", "Output Groups", color="#9CE67E")
+        self.preview_cscan_plot.setLabel("bottom", tr("merge.preview_x"), color="#B9A0F8")
+        self.preview_cscan_plot.setLabel("left", tr("merge.preview_y"), color="#9CE67E")
         self.preview_cscan_plot.getAxis("bottom").enableAutoSIPrefix(False)
         self.preview_cscan_plot.getAxis("left").enableAutoSIPrefix(False)
 
@@ -272,7 +270,7 @@ class MergeWorkspace(QWidget):
         t3_split.addWidget(self.preview_sscan)
         t3_split.setSizes([610, 380])
         t3_lay.addWidget(t3_split)
-        v_split.addWidget(t3_box)
+        v_split.addWidget(self.t3_box)
 
         v_split.setSizes([175, 215, 245])
         left_lay.addWidget(v_split)
@@ -288,27 +286,27 @@ class MergeWorkspace(QWidget):
         side_lay.setContentsMargins(10, 10, 10, 10)
         side_lay.setSpacing(7)
 
-        s_title = QLabel("MERGE SETTINGS & EXPORT")
-        s_title.setStyleSheet("color: #7BB8F5; font-weight: 700; font-size: 12px; border: none;")
-        side_lay.addWidget(s_title)
+        self.side_title_lbl = QLabel(tr("merge.side_title"))
+        self.side_title_lbl.setStyleSheet("color: #7BB8F5; font-weight: 700; font-size: 12px; border: none;")
+        side_lay.addWidget(self.side_title_lbl)
 
-        mm_lbl = QLabel("Merge Strategy (Chế độ gộp file):")
-        mm_lbl.setStyleSheet("color: #9BB5D2; font-weight: 600; border: none;")
-        side_lay.addWidget(mm_lbl)
+        self.mm_lbl = QLabel(tr("merge.lbl_strategy"))
+        self.mm_lbl.setStyleSheet("color: #9BB5D2; font-weight: 600; border: none;")
+        side_lay.addWidget(self.mm_lbl)
         self.merge_mode_combo = QComboBox()
-        self.merge_mode_combo.addItem("Auto: Dual-Sided by Skew (Mặc định)", MergeMode.AUTO_BY_SKEW)
-        self.merge_mode_combo.addItem("Separate Groups (Mỗi file 1 Group)", MergeMode.SEPARATE_GROUPS)
-        self.merge_mode_combo.addItem("Stitch Single Group (Nối tiếp 1 Group)", MergeMode.STITCH_SINGLE_GROUP)
+        self.merge_mode_combo.addItem(tr("merge.mode_auto"), MergeMode.AUTO_BY_SKEW)
+        self.merge_mode_combo.addItem(tr("merge.mode_sep"), MergeMode.SEPARATE_GROUPS)
+        self.merge_mode_combo.addItem(tr("merge.mode_stitch"), MergeMode.STITCH_SINGLE_GROUP)
         self.merge_mode_combo.currentIndexChanged.connect(self._on_merge_mode_changed)
         side_lay.addWidget(self.merge_mode_combo)
 
-        ov_lbl = QLabel("Overlap Mode (Khi nối cùng Group):")
-        ov_lbl.setStyleSheet("color: #9BB5D2; font-weight: 600; border: none;")
-        side_lay.addWidget(ov_lbl)
+        self.ov_lbl = QLabel(tr("merge.lbl_overlap"))
+        self.ov_lbl.setStyleSheet("color: #9BB5D2; font-weight: 600; border: none;")
+        side_lay.addWidget(self.ov_lbl)
         self.overlap_combo = QComboBox()
-        self.overlap_combo.addItem("Cut Point (Clean Seam)", OverlapMode.CUT_POINT)
-        self.overlap_combo.addItem("Valid Data Priority (Fill Dropouts)", OverlapMode.VALID_DATA_PRIORITY)
-        self.overlap_combo.addItem("Max Peak Envelope", OverlapMode.MAX_PEAK)
+        self.overlap_combo.addItem(tr("merge.ov_cut"), OverlapMode.CUT_POINT)
+        self.overlap_combo.addItem(tr("merge.ov_valid"), OverlapMode.VALID_DATA_PRIORITY)
+        self.overlap_combo.addItem(tr("merge.ov_max"), OverlapMode.MAX_PEAK)
         self.overlap_combo.currentIndexChanged.connect(self._rebuild_plan_and_preview)
         side_lay.addWidget(self.overlap_combo)
 
@@ -324,23 +322,19 @@ class MergeWorkspace(QWidget):
         form.addRow("Target:", target_lbl)
         side_lay.addLayout(form)
 
-        self.chk_gain_comp = QCheckBox("Tự động bù chênh lệch Gain (dB)")
+        self.chk_gain_comp = QCheckBox(tr("merge.chk_gain"))
         self.chk_gain_comp.setChecked(False)
         side_lay.addWidget(self.chk_gain_comp)
 
-        self.chk_preserve_private = QCheckBox("Preserve /Private Group (Pass-Through)")
+        self.chk_preserve_private = QCheckBox(tr("merge.chk_priv"))
         self.chk_preserve_private.setChecked(True)
-        self.chk_preserve_private.setToolTip(
-            "Sao chép nguyên trạng nhóm /Private có sẵn từ file gốc đầu tiên sang file đầu ra "
-            "(không giải mã dữ liệu độc quyền). Bỏ chọn để xuất file chuẩn mở NDE 4.4.0 thuần túy (/Properties + /Public)."
-        )
         side_lay.addWidget(self.chk_preserve_private)
 
-        self.stats_box = QGroupBox("Merged Weld Summary")
+        self.stats_box = QGroupBox(tr("merge.lbl_summary"))
         st_lay = QVBoxLayout(self.stats_box)
         st_lay.setContentsMargins(8, 12, 8, 8)
         self.stats_label = QLabel(
-            "Chưa nạp file nào.\nBấm '+ Add Files (.nde)' hoặc 'Demo Dual-Sided (90° & 270°)' để bắt đầu."
+            "Chưa nạp file nào.\nBấm '+ Thêm File (.nde)' hoặc 'Mẫu 2 Phía (90° & 270°)' để bắt đầu."
         )
         self.stats_label.setWordWrap(True)
         self.stats_label.setStyleSheet("color: #C7D8EB; font-size: 11px; border: none;")
@@ -365,7 +359,7 @@ class MergeWorkspace(QWidget):
         self.progress_status.setStyleSheet("color: #8FB2D8; font-size: 10px; border: none;")
         side_lay.addWidget(self.progress_status)
 
-        self.btn_export = QPushButton("Export Merged .NDE (v4.4.0)")
+        self.btn_export = QPushButton(tr("merge.btn_export"))
         self.btn_export.setObjectName("PrimaryAction")
         self.btn_export.setMinimumHeight(40)
         self.btn_export.setEnabled(False)
@@ -373,6 +367,51 @@ class MergeWorkspace(QWidget):
         side_lay.addWidget(self.btn_export)
 
         root.addWidget(side)
+
+    def retranslate_ui(self, _lang: str = "") -> None:
+        from opennde_studio.i18n import tr
+
+        self.btn_add.setText(tr("merge.btn_add"))
+        self.btn_demo_dual.setText(tr("merge.btn_demo_dual"))
+        self.btn_demo_seq.setText(tr("merge.btn_demo_seq"))
+        self.btn_same_start.setText(tr("merge.btn_same_start"))
+        self.btn_chain.setText(tr("merge.btn_chain"))
+        self.btn_auto_align.setText(tr("merge.btn_auto_align"))
+        self.btn_rm.setText(tr("merge.btn_remove"))
+
+        self.t1_box.setTitle(tr("merge.t1_title"))
+        self.t2_box.setTitle(tr("merge.t2_title"))
+        self.t3_box.setTitle(tr("merge.t3_title"))
+        self.table.setHorizontalHeaderLabels(
+            [
+                tr("merge.col_idx"),
+                tr("merge.col_file"),
+                tr("merge.col_range"),
+                tr("merge.col_offset"),
+                tr("merge.col_skew"),
+                tr("merge.col_rev"),
+                tr("merge.col_fmt"),
+                tr("merge.col_status"),
+            ]
+        )
+        self.timeline_plot.setLabel("bottom", tr("merge.timeline_x"), color="#B9A0F8")
+        self.timeline_plot.setLabel("left", tr("merge.timeline_y"), color="#9CE67E")
+        self.preview_cscan_plot.setLabel("bottom", tr("merge.preview_x"), color="#B9A0F8")
+        self.preview_cscan_plot.setLabel("left", tr("merge.preview_y"), color="#9CE67E")
+
+        self.side_title_lbl.setText(tr("merge.side_title"))
+        self.mm_lbl.setText(tr("merge.lbl_strategy"))
+        self.merge_mode_combo.setItemText(0, tr("merge.mode_auto"))
+        self.merge_mode_combo.setItemText(1, tr("merge.mode_sep"))
+        self.merge_mode_combo.setItemText(2, tr("merge.mode_stitch"))
+        self.ov_lbl.setText(tr("merge.lbl_overlap"))
+        self.overlap_combo.setItemText(0, tr("merge.ov_cut"))
+        self.overlap_combo.setItemText(1, tr("merge.ov_valid"))
+        self.overlap_combo.setItemText(2, tr("merge.ov_max"))
+        self.chk_gain_comp.setText(tr("merge.chk_gain"))
+        self.chk_preserve_private.setText(tr("merge.chk_priv"))
+        self.stats_box.setTitle(tr("merge.lbl_summary"))
+        self.btn_export.setText(tr("merge.btn_export"))
 
     # ------------------------------------------------------------------
     # Segment Loading & Alignment Helpers

@@ -274,7 +274,8 @@ def test_hitech_ndt_real_gui_merge_and_dual_sided_analysis(tmp_path: Path) -> No
     app.processEvents()
 
     assert "DUAL-SIDED (90° + 270°)" in win.ribbon.group_combo.currentText()
-    assert "NDE 4.4.0 Valid" in win.ribbon.badge_label.text()
+    badge_txt = win.ribbon.badge_label.text()
+    assert "NDE 4.4.0 Valid" in badge_txt or "NDE 4.4.0 Hợp lệ" in badge_txt
     # Dominant indication at Scan 148 mm comes from Skew 270° (GR-2) with >100% peak!
     assert "106.9%" in win.statusBar().currentMessage() or "106.8%" in win.statusBar().currentMessage()
     assert "Skew 270°" in win.statusBar().currentMessage()
