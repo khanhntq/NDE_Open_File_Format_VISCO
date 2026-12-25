@@ -1,0 +1,50 @@
+name: Build OpenNDE Studio (Windows x64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - feat/opennde-studio
+    paths:
+      - "opennde_studio/**"
+      - "schemas/**"
+      - ".github/workflows/build-windows.yml"
+
+jobs:
+  test-and-package-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        working-directory: opennde_studio
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run unit & headless GUI tests
+        working-directory: opennde_studio
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: pytest -v
+
+      - name: Build Windows portable bundle (PyInstaller)
+        working-directory: opennde_studio
+        run: pyinstaller --clean --noconfirm build_windows.spec
+
+      - name: Build Windows installer (Inno Setup)
+        working-directory: opennde_studio
+        run: iscc installer\opennde_studio.iss
+
+      - name: Upload Windows Installer & Portable Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenNDE_Studio_Windows_x64
+          path: |
+            opennde_studio/dist_installer/*.exe
+            opennde_studio/dist/OpenNDE_Studio/

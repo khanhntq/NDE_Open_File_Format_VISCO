@@ -1,0 +1,177 @@
+"""OpenNDE Studio MainWindow combining Evident OmniPC-inspired Ribbon, Inspector, 4-Pane Views & Merge Workspace."""
+
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QHBoxLayout,
+    QMainWindow,
+    QMessageBox,
+    QSplitter,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from opennde_studio import __app_name__, __version__
+from opennde_studio.dsp.scaling import OmniPcReadout
+from opennde_studio.io.hdf5_reader import NdeFileReader
+from opennde_studio.io.sample_generator import generate_multipass_weld_demo
+from opennde_studio.ui.inspector_dock import SetupInspectorWidget
+from opennde_studio.ui.merge.merge_workspace import MergeWorkspace
+from opennde_studio.ui.readout_strip import OmniPcReadoutStrip
+from opennde_studio.ui.ribbon_bar import OmniPcRibbon
+from opennde_studio.ui.views.analysis_workspace import AnalysisWorkspace
+
+
+class OpenNdeMainWindow(QMainWindow):
+    """Top-level desktop window for OpenNDE Studio (Windows 10/11)."""
+
+    def __init__(self, initial_file: Path | None = None) -> None:
+        super().__init__()
+        self.setWindowTitle(f"{__app_name__} v{__version__} — Evident NDE v4.4.0 Suite")
+        self.resize(1460, 860)
+
+        self._active_reader: NdeFileReader | None = None
+        self._demo_dir: tempfile.TemporaryDirectory[str] | None = None
+
+        self._build_ui()
+        self._wire_signals()
+
+        if initial_file is not None and initial_file.is_file():
+            self.open_nde_file(initial_file)
+        else:
+            self.statusBar().showMessage(
+                "Sẵn sàng — Bấm 'Open .nde' để mở file Evident .nde, 'Load Demo Weld' để xem mẫu mối hàn PAUT+TOFD, "
+                "hoặc chọn tab 'Merge Files' để nối nhiều lần quét."
+            )
+
+    def _build_ui(self) -> None:
+        central = QWidget()
+        root = QVBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # Top OmniPC Tab Strip & Ribbon
+        self.ribbon = OmniPcRibbon()
+        root.addWidget(self.ribbon)
+
+        # Center Stack: 0 = Analysis Mode, 1 = Weld File Merge Workspace
+        self.mode_stack = QStackedWidget()
+
+        # Page 0: Analysis Workspace (Left Inspector + Center 4-Pane + Right Readout Strip)
+        analysis_page = QWidget()
+        a_lay = QHBoxLayout(analysis_page)
+        a_lay.setContentsMargins(0, 0, 0, 0)
+        a_lay.setSpacing(0)
+
+        self.inspector = SetupInspectorWidget()
+        self.analysis_workspace = AnalysisWorkspace()
+        self.readout_strip = OmniPcReadoutStrip()
+
+        self.body_split = QSplitter(Qt.Orientation.Horizontal)
+        self.body_split.addWidget(self.inspector)
+        self.body_split.addWidget(self.analysis_workspace)
+        self.body_split.setSizes([315, 1000])
+
+        a_lay.addWidget(self.body_split, stretch=1)
+        a_lay.addWidget(self.readout_strip)
+        self.mode_stack.addWidget(analysis_page)
+
+        # Page 1: Multi-Pass Weld Merge Workspace
+        self.merge_workspace = MergeWorkspace()
+        self.mode_stack.addWidget(self.merge_workspace)
+
+        root.addWidget(self.mode_stack, stretch=1)
+        self.setCentralWidget(central)
+
+    def _wire_signals(self) -> None:
+        self.ribbon.open_file_requested.connect(self._on_open_file_dialog)
+        self.ribbon.load_demo_requested.connect(self.load_demo_weld)
+        self.ribbon.mode_changed.connect(self._on_mode_changed)
+        self.ribbon.layout_changed.connect(self.analysis_workspace.set_layout_preset)
+        self.ribbon.group_changed.connect(self._on_group_changed)
+        self.ribbon.palette_changed.connect(self._on_palette_changed)
+        self.ribbon.merged_bscan_toggled.connect(self.analysis_workspace.set_merged_bscan)
+        self.ribbon.weld_overlay_toggled.connect(self.analysis_workspace.set_weld_overlay_visible)
+        self.ribbon.cscan_mode_changed.connect(self.analysis_workspace.set_cscan_mode)
+        self.ribbon.inspector_toggled.connect(self.inspector.setVisible)
+        self.ribbon.gate_a_changed.connect(self.analysis_workspace.set_gate_a)
+
+        self.analysis_workspace.readout_updated.connect(self._on_readout_updated)
+        self.analysis_workspace.status_message.connect(self.statusBar().showMessage)
+
+        self.merge_workspace.status_message.connect(self.statusBar().showMessage)
+        self.merge_workspace.open_merged_file_requested.connect(self._open_merged_in_analysis)
+
+    def open_nde_file(self, path: str | Path) -> None:
+        file_path = Path(path)
+        try:
+            new_reader = NdeFileReader(file_path)
+            doc = new_reader.open()
+        except Exception as exc:
+            QMessageBox.critical(self, "Không thể mở file .nde", f"Lỗi đọc '{file_path.name}':\n{exc}")
+            return
+
+        if self._active_reader is not None:
+            self._active_reader.close()
+        self._active_reader = new_reader
+
+        self.setWindowTitle(f"{__app_name__} — [{doc.file_path.name}]")
+        self.ribbon.set_validation_badge(
+            doc.detected_version, doc.validation.is_valid_44, doc.has_private_group
+        )
+        self.ribbon.set_groups([f"GR-{g.group_id + 1}: {g.name}" for g in doc.groups])
+        self.inspector.load_document(doc)
+
+        g_start_us, g_len_us, g_thr = self.analysis_workspace.load_reader(new_reader, group_index=0)
+        self.ribbon.set_gate_a_values(g_start_us, g_len_us, g_thr)
+
+    def load_demo_weld(self) -> None:
+        if self._demo_dir is None:
+            self._demo_dir = tempfile.TemporaryDirectory(prefix="opennde_studio_demo_")
+        paths = generate_multipass_weld_demo(self._demo_dir.name)
+        self.open_nde_file(paths["master"])
+        self.ribbon.switch_to_analysis_tab()
+
+    def _on_open_file_dialog(self) -> None:
+        path_str, _ = QFileDialog.getOpenFileName(
+            self,
+            "Mở file dữ liệu Evident .nde",
+            "",
+            "Evident NDE Files (*.nde *.h5);;All Files (*)",
+        )
+        if path_str:
+            self.open_nde_file(Path(path_str))
+            self.ribbon.switch_to_analysis_tab()
+
+    def _on_mode_changed(self, mode: str) -> None:
+        self.mode_stack.setCurrentIndex(1 if mode == "merge" else 0)
+
+    def _on_group_changed(self, idx: int) -> None:
+        if idx < 0 or self._active_reader is None:
+            return
+        g_start_us, g_len_us, g_thr = self.analysis_workspace.select_group(idx)
+        self.ribbon.set_gate_a_values(g_start_us, g_len_us, g_thr)
+
+    def _on_palette_changed(self, palette_name: str) -> None:
+        self.analysis_workspace.set_palette(palette_name)
+        self.readout_strip.set_palette(palette_name)
+
+    def _on_readout_updated(self, ro: OmniPcReadout, gain_db: float | None) -> None:
+        self.readout_strip.update_readout(ro)
+        self.ribbon.update_quick_cards(gain_db, ro.scan_mm, ro.angle_deg)
+
+    def _open_merged_in_analysis(self, path_str: str) -> None:
+        self.open_nde_file(Path(path_str))
+        self.ribbon.switch_to_analysis_tab()
+
+    def closeEvent(self, event) -> None:
+        if self._active_reader is not None:
+            self._active_reader.close()
+        self.merge_workspace.close_all_readers()
+        super().closeEvent(event)
