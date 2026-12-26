@@ -7,8 +7,11 @@
 
 **OpenNDE Studio** là phần mềm phân tích dữ liệu kiểm tra không phá hủy (NDT) và **gộp/nối nhiều file dữ liệu quét mối hàn (`.nde`)** cho Windows 10/11 (64-bit), tuân thủ chuẩn mở **NDE Open File Format v4.4.0** với giao diện trực quan lấy cảm hứng từ phong cách phân tích siêu âm công nghiệp hiện đại.
 
-## Tính năng chính (v1.6.0)
+## Tính năng chính (v1.7.0)
 
+- **Thanh thước trục màu chuẩn Evident/Olympus OmniPC & Căn chỉnh tuyệt đối C-Scan ↔ B-Scan**:
+  - Đồng bộ kích thước và vị trí viewport trục `Scan` giữa **C-Scan** và **B-Scan** chính xác từng pixel (`Δleft = 0.0 px`, `Δwidth = 0.0 px`) bằng cách bỏ trục `Thời gian (µs)` bên phải B-Scan (chuyển hiển thị cố định bên phải A-Scan), khóa kích thước thanh trục cố định và đồng bộ `QSplitter` giữa hai hàng.
+  - Bảng màu trục chuẩn Olympus OmniPC: **Độ sâu thực / Đường âm (`UT`)** = tím (`#A174AE`), **Scan** = xanh cổ vịt (`#009BA8`), **Index** = xanh ngọc (`#22AD80`), **VPA / Góc chùm âm** = xám (`#9AA3AE`), **Biên độ xung (`Amplitude`)** = vàng nhạt (`#E6EA7E`), **Thời gian truyền âm (`Time`)** = tím nhạt (`#C6A9D0`). Trục trái C-Scan tự chuyển từ xám (Uncorrected) sang xanh ngọc (Corrected/Linear).
 - **Bảng màu Evident `.pal` chính hãng & Nạp bảng màu `.pal` tùy chỉnh**:
   - Tích hợp sẵn 3 bảng màu chuẩn Evident OmniScan XML v2.0: **`EVDNT_Amplitude`** (*mặc định mới, nền trắng*), **`EVDNT_Corrosion`** (*giữ nguyên 256 mức màu 32 dải bậc thang*), và **`EVDNT_ONDT`** (*nền đen truyền thống*), cùng các bảng màu `OmniScan Classic (White BG)`, `OmniScan Dark`, `TOFD Grayscale`, `Ironbow NDT`.
   - Hỗ trợ nút **`+ .pal`** ngay cạnh ô chọn bảng màu để nhập file `.pal` tùy chỉnh (**Evident OmniScan XML v2.0** hoặc **JASC-PAL text**), nút **`×`** gỡ nhanh bảng màu tùy chỉnh, tự động nhận diện nền trắng/đen theo độ sáng màu chỉ số `0`, và tự lưu cấu hình qua `QSettings`.
@@ -17,7 +20,7 @@
   - **Bicubic Catmull-Rom + Kẹp 4 điểm lân cận `[min, max]` (mặc định)**: bảo toàn chính xác biên độ đỉnh xung khuyết tật tại tâm mẫu và kẹp chặt theo `[min, max]` của 4 điểm lân cận để chặn hoàn toàn viền giả (ringing/halo).
   - **Fast Bicubic B-Spline (Sigg & Hadwiger, GPU Gems 2)**: công thức 4-bilinear fetch cho độ mượt $C^2$ tối đa khi phóng to sâu với trọng số dương hoàn toàn (không vượt biên / zero overshoot).
   - **S-Scan tái tạo trực tiếp miền cực** cho cả nhóm đơn và 2 phía đối xứng (`Dual-Sided 90° + 270°`); **dạng sóng A-Scan và kết quả đo Gate A/B luôn giữ nguyên 100% dữ liệu gốc**.
-- **Merged B-Scan chuẩn Evident OmniScan/OmniPC**: Khắc phục lỗi lặp ảnh và lệch độ sâu — nhóm Sectorial hiển thị chính xác theo trục **Đường âm PA (`Sound Path mm`)** cùng trục phụ **Thời gian (`µs`)** đồng bộ và liên kết Zoom `W = PA · cos(θ)`; nhóm Linear PAUT và Tia đơn hiển thị đúng trục **Độ sâu thực (`TrueDepth mm`)**.
+- **Merged B-Scan chuẩn Evident OmniScan/OmniPC**: Khắc phục lỗi lặp ảnh và lệch độ sâu — nhóm Sectorial hiển thị chính xác theo trục **Đường âm PA (`Sound Path mm`)** cùng trục phụ **Thời gian (`µs`)** bên cạnh phải **A-Scan** và liên kết Zoom `W = PA · cos(θ)`; nhóm Linear PAUT và Tia đơn hiển thị đúng trục **Độ sâu thực (`TrueDepth mm`)**.
 - **Đóng gói Windows sạch & Sẵn sàng Ký số Authenticode / SLSA**: Tắt nén UPX (`upx=False`), nhúng đầy đủ siêu dữ liệu PE `VSVersionInfo` cho cả ứng dụng lẫn bộ cài Inno Setup, hỗ trợ cài đặt không cần quyền quản trị (`PrivilegesRequired=lowest`), chứng thực nguồn gốc **GitHub SLSA Build Provenance**, và pipeline ký số CI (SignPath Foundation / SSL.com eSigner / Azure Key Vault HSM).
 - **Chuyển đổi Uncorrected C-Scan ↔ Corrected C-Scan (Chiếu trục Index V)**: Mặc định hiển thị **Uncorrected C-Scan** (theo góc tia / VPA); nút **`Corrected C-Scan: TẮT / BẬT`** ngay cạnh `Merged B-Scan` trong menu `Hiển thị` chiếu toàn bộ Gate A về đúng tọa độ khoảng cách theo **Trục Index V (mm)** so với tâm mối hàn (`V = 0`), vẽ trực tiếp lớp phủ tâm/mép mối hàn/HAZ, hỗ trợ cả **Sectorial**, **Linear góc nghiêng**, **Dual-Sided 90° + 270°** và liên kết Zoom **1:1** với trục X của S-Scan.
 - **Song ngữ trực tiếp Tiếng Việt / English (`VI / EN`)**: Chuyển đổi tức thì toàn bộ giao diện (Ribbon, Thanh tra thông số, Cột chỉ số số học, 4 màn hình A/B/C/S, Không gian Gộp File, Cài đặt, Thanh trạng thái và Hộp thoại Giới thiệu) mà không làm mất file đang mở hay trạng thái Zoom.
@@ -57,7 +60,7 @@ pytest -v
 ```powershell
 cd opennde_studio
 pyinstaller --clean --noconfirm build_windows.spec
-# Tạo bộ cài đặt OpenNDE_Studio_Setup_v1.6.0_x64.exe bằng Inno Setup:
+# Tạo bộ cài đặt OpenNDE_Studio_Setup_v1.7.0_x64.exe bằng Inno Setup:
 iscc installer\opennde_studio.iss
 # (Tùy chọn) Ký số Authenticode cục bộ bằng USB Token phần cứng & kiểm tra RFC 3161:
 .\scripts\sign_windows.ps1
