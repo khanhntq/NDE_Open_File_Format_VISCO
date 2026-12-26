@@ -72,8 +72,10 @@ class AScanView(QWidget):
         self._left_axis.setWidth(LEFT_AXIS_WIDTH_PX)
         self._right_axis.setWidth(RIGHT_AXIS_WIDTH_PX)
         self._bottom_axis.setHeight(BOTTOM_AXIS_HEIGHT_PX)
-        self.plot.plotItem.layout.setContentsMargins(0, 2, 4, 2)
+        self.plot.plotItem.layout.setContentsMargins(0, 1, 1, 1)
         self.plot.getViewBox().setDefaultPadding(0.0)
+        # Lock Amplitude (X) axis interaction; allow zooming/panning only along Depth/Time (Y)
+        self.plot.setMouseEnabled(x=False, y=True)
 
         # Gate A shaded horizontal depth band + vertical threshold bar
         self.gate_a_region = pg.LinearRegionItem(
@@ -159,9 +161,26 @@ class AScanView(QWidget):
         self._palette_name = palette_name
         self._apply_theme(palette_name)
 
+    def _apply_zoom_limits(self) -> None:
+        x0, x1 = self._full_x_bounds
+        y0, y1 = self._full_y_bounds
+        x_span = max(1e-6, x1 - x0)
+        y_span = max(1e-6, y1 - y0)
+        vb = self.plot.getViewBox()
+        vb.setLimits(
+            xMin=x0,
+            xMax=x1,
+            minXRange=x_span,
+            maxXRange=x_span,
+            yMin=y0,
+            yMax=y1,
+            maxYRange=y_span,
+        )
+
     def reset_zoom(self) -> None:
-        self.plot.setXRange(self._full_x_bounds[0], self._full_x_bounds[1], padding=0.02)
-        self.plot.setYRange(self._full_y_bounds[0], self._full_y_bounds[1], padding=0.01)
+        self._apply_zoom_limits()
+        self.plot.setXRange(self._full_x_bounds[0], self._full_x_bounds[1], padding=0.0)
+        self.plot.setYRange(self._full_y_bounds[0], self._full_y_bounds[1], padding=0.0)
 
     def update_waveform(
         self,
@@ -203,21 +222,26 @@ class AScanView(QWidget):
         peak_abs = float(np.nanmax(np.abs(amp_pct))) if amp_pct.size else 100.0
         if is_bipolar:
             x_lim = max(105.0, min(820.0, peak_abs * 1.10))
-            self._full_x_bounds = (-x_lim, x_lim)
+            new_x_bounds = (-x_lim, x_lim)
         else:
             x_lim = max(115.0, min(820.0, peak_abs * 1.12))
-            self._full_x_bounds = (0.0, x_lim)
+            new_x_bounds = (0.0, x_lim)
 
         d0 = float(depth_mm[0])
         d1 = float(depth_mm[-1]) if depth_mm.size > 1 else d0 + 1.0
         self._full_y_bounds = (min(d0, d1), max(d0, d1))
 
         if reset_range:
+            self._full_x_bounds = new_x_bounds
             self.reset_zoom()
         else:
-            cur_x0, cur_x1 = self.plot.viewRange()[0]
+            cur_x0, cur_x1 = self._full_x_bounds
             if not is_bipolar and peak_abs > cur_x1 * 0.96 and cur_x0 <= 1.0:
-                self.plot.setXRange(0.0, x_lim, padding=0.02)
+                self._full_x_bounds = (0.0, x_lim)
+                self._apply_zoom_limits()
+                self.plot.setXRange(0.0, x_lim, padding=0.0)
+            else:
+                self._apply_zoom_limits()
 
         if gate_a_depth is not None:
             gd0, gd1, g_thr = gate_a_depth

@@ -182,26 +182,34 @@ def test_omnipc_layout_white_bg_vertical_ascan_and_linked_zoom(tmp_path: Path) -
     assert abs(min(ay0, ay1) - 10.0 * scale) < 0.2 and abs(max(ay0, ay1) - 22.0 * scale) < 0.2
     assert abs(min(sy0, sy1) - 10.0 * scale) < 0.5 and abs(max(sy0, sy1) - 22.0 * scale) < 0.5
 
+    # Zoom A-Scan Y within the actual B-Scan data range -> exact 1/scale linked zoom
+    aw.ascan_view.plot.setYRange(4.0, 7.0, padding=0.0)
+    app.processEvents()
+    by0, by1 = aw.bscan_view.plot.viewRange()[1]
+    assert abs(min(by0, by1) - 4.0 / scale) < 0.3 and abs(max(by0, by1) - 7.0 / scale) < 0.3
+
+    # Zooming A-Scan Y past B-Scan max sound path must clamp cleanly to B-Scan data bounds
+    _, _, b_full_y0, b_full_y1 = aw.bscan_view._full_bounds
     aw.ascan_view.plot.setYRange(4.0, 9.0, padding=0.0)
     app.processEvents()
     by0, by1 = aw.bscan_view.plot.viewRange()[1]
-    assert abs(min(by0, by1) - 4.0 / scale) < 0.3 and abs(max(by0, by1) - 9.0 / scale) < 0.3
+    assert min(by0, by1) >= b_full_y0 - 1e-2 and max(by0, by1) <= b_full_y1 + 1e-2
 
-    aw.sscan_view.plot.setYRange(2.0, 7.0, padding=0.0)
+    aw.sscan_view.plot.setYRange(3.5, 7.0, padding=0.0)
     app.processEvents()
     by0, by1 = aw.bscan_view.plot.viewRange()[1]
     ay0, ay1 = aw.ascan_view.plot.viewRange()[1]
-    assert abs(min(by0, by1) - 2.0 / scale) < 0.4 and abs(max(by0, by1) - 7.0 / scale) < 0.4
-    assert abs(min(ay0, ay1) - 2.0) < 0.3 and abs(max(ay0, ay1) - 7.0) < 0.3
+    assert abs(min(by0, by1) - 3.5 / scale) < 0.4 and abs(max(by0, by1) - 7.0 / scale) < 0.4
+    assert abs(min(ay0, ay1) - 3.5) < 0.3 and abs(max(ay0, ay1) - 7.0) < 0.3
 
     # Toggle Merged B-Scan OFF (Single Beam TrueDepth): B-Scan Y <-> A-Scan Y <-> S-Scan Y is 1:1
     aw.set_merged_bscan(False)
     app.processEvents()
     assert aw._bscan_to_depth_factor() == 1.0
-    aw.bscan_view.plot.setYRange(3.0, 8.0, padding=0.0)
+    aw.bscan_view.plot.setYRange(3.0, 7.0, padding=0.0)
     app.processEvents()
     ay0, ay1 = aw.ascan_view.plot.viewRange()[1]
-    assert abs(min(ay0, ay1) - 3.0) < 0.2 and abs(max(ay0, ay1) - 8.0) < 0.2
+    assert abs(min(ay0, ay1) - 3.0) < 0.2 and abs(max(ay0, ay1) - 7.0) < 0.2
     aw.set_merged_bscan(True)
     app.processEvents()
 
@@ -247,10 +255,16 @@ def test_omnipc_layout_white_bg_vertical_ascan_and_linked_zoom(tmp_path: Path) -
     s_target_y = aw.sscan_view.plot.plotItem.vb.state["targetRange"][1]
     exp_y0 = max(0.0, float(min(s_target_y)))
     exp_y1 = max(exp_y0 + 0.5, float(max(s_target_y)))
+    _, _, b_lo, b_hi = aw.bscan_view._full_bounds
+    a_lo, a_hi = aw.ascan_view._full_y_bounds
+    exp_by0 = max(b_lo, min(b_hi, exp_y0 / scale_dual))
+    exp_by1 = max(b_lo, min(b_hi, exp_y1 / scale_dual))
+    exp_ay0 = max(a_lo, min(a_hi, exp_y0))
+    exp_ay1 = max(a_lo, min(a_hi, exp_y1))
     by0_z, by1_z = aw.bscan_view.plot.viewRange()[1]
     ay0_z, ay1_z = aw.ascan_view.plot.viewRange()[1]
-    assert abs(min(by0_z, by1_z) - exp_y0 / scale_dual) < 0.5 and abs(max(by0_z, by1_z) - exp_y1 / scale_dual) < 0.5
-    assert abs(min(ay0_z, ay1_z) - exp_y0) < 0.25 and abs(max(ay0_z, ay1_z) - exp_y1) < 0.25
+    assert abs(min(by0_z, by1_z) - exp_by0) < 0.5 and abs(max(by0_z, by1_z) - exp_by1) < 0.5
+    assert abs(min(ay0_z, ay1_z) - exp_ay0) < 0.25 and abs(max(ay0_z, ay1_z) - exp_ay1) < 0.25
 
     win.close()
     app.processEvents()

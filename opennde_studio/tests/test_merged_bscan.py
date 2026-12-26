@@ -144,24 +144,27 @@ def test_gui_bscan_axes_and_toggle_merged_vs_single_bilingual() -> None:
         aw = win.analysis_workspace
 
         assert aw._bscan_y_axis_kind == "sound_path_mm"
-        assert "Đường âm" in aw.bscan_view.plot.getAxis("left").labelText
+        assert aw.bscan_view.plot.getAxis("left").labelText == ""
+        assert not aw.bscan_view.plot.getAxis("left").label.isVisible()
+        assert "Đường âm" in aw.bscan_view.plot.getAxis("left").logical_label
         assert not aw.bscan_view.plot.getAxis("right").isVisible()
         assert aw.ascan_view.plot.getAxis("right").isVisible()
-        assert "Thời gian" in aw.ascan_view.plot.getAxis("right").labelText
+        assert aw.ascan_view.plot.getAxis("right").labelText == ""
+        assert "Thời gian" in aw.ascan_view.plot.getAxis("right").logical_label
 
         # Switch live to English
         set_language("en")
         app.processEvents()
-        assert "Sound Path" in aw.bscan_view.plot.getAxis("left").labelText
+        assert "Sound Path" in aw.bscan_view.plot.getAxis("left").logical_label
         assert not aw.bscan_view.plot.getAxis("right").isVisible()
-        assert "Time" in aw.ascan_view.plot.getAxis("right").labelText
+        assert "Time" in aw.ascan_view.plot.getAxis("right").logical_label
         assert "Sound Path" in aw.bscan_view.title_label.text()
 
         # Toggle Merged B-Scan OFF -> switches to Single Beam TrueDepth (Depth mm)
         win.ribbon.merged_bscan_btn.click()
         app.processEvents()
         assert aw._bscan_y_axis_kind == "depth_mm"
-        assert "Depth" in aw.bscan_view.plot.getAxis("left").labelText
+        assert "Depth" in aw.bscan_view.plot.getAxis("left").logical_label
         assert "Single Beam" in aw.bscan_view.title_label.text()
         by0, by1 = aw.bscan_view.plot.viewRange()[1]
         assert min(by0, by1) < 4.0 and max(by0, by1) < 12.0  # 68 deg TrueDepth range (~3.26..10.83 mm)

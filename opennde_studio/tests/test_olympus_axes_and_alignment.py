@@ -143,7 +143,7 @@ def test_cscan_and_bscan_scan_viewport_pixel_alignment() -> None:
         _flush(app, 8)
         _assert_aligned("resized")
 
-        # Switch language to English (axis labels change length -> must stay aligned!)
+        # Switch language to English (must stay aligned!)
         set_language("en")
         _flush(app, 6)
         _assert_aligned("english")
@@ -151,3 +151,89 @@ def test_cscan_and_bscan_scan_viewport_pixel_alignment() -> None:
         set_language("vi")
         win.close()
         _flush(app)
+
+
+def test_compact_label_free_axes_zoom_out_limits_and_fixed_ascan_amplitude() -> None:
+    """Axes must omit visual label text, zoom-out must clamp to data bounds, and A-Scan X (Amplitude) must stay fixed."""
+    app = _get_app()
+    set_language("vi")
+    win = OpenNdeMainWindow()
+    win.resize(1360, 860)
+    win.show()
+    try:
+        win.open_nde_file(ALPHA_SAMPLE)
+        _flush(app, 10)
+        aw = win.analysis_workspace
+
+        # 1. All Olympus axes have compact ruler size and zero rendered label text
+        for view in (aw.cscan_view, aw.bscan_view, aw.sscan_view, aw.ascan_view):
+            for side in ("left", "bottom", "right"):
+                ax = view.plot.getAxis(side)
+                if isinstance(ax, OlympusAxisItem) and ax.isVisible():
+                    assert ax.labelText == ""
+                    assert not ax.label.isVisible()
+        assert aw.cscan_view.plot.getAxis("left").width() <= 40.0
+        assert aw.cscan_view.plot.getAxis("bottom").height() <= 22.0
+        assert aw.bscan_view.plot.getAxis("left").width() <= 40.0
+        assert aw.bscan_view.plot.getAxis("bottom").height() <= 22.0
+        assert aw.ascan_view.plot.getAxis("right").width() <= 36.0
+
+        # 2. C-Scan & B-Scan zoom-out cannot exceed initial data bounds
+        cx0, cx1, cy0, cy1 = aw.cscan_view._full_bounds
+        bx0, bx1, by0, by1 = aw.bscan_view._full_bounds
+        aw.cscan_view.plot.setXRange(cx0 - 150.0, cx1 + 150.0, padding=0.0)
+        aw.cscan_view.plot.setYRange(cy0 - 50.0, cy1 + 50.0, padding=0.0)
+        aw.bscan_view.plot.setXRange(bx0 - 150.0, bx1 + 150.0, padding=0.0)
+        aw.bscan_view.plot.setYRange(by0 - 50.0, by1 + 50.0, padding=0.0)
+        _flush(app, 6)
+
+        cvx, cvy = aw.cscan_view.plot.viewRange()
+        bvx, bvy = aw.bscan_view.plot.viewRange()
+        assert cvx[0] >= cx0 - 1e-3 and cvx[1] <= cx1 + 1e-3
+        assert cvy[0] >= cy0 - 1e-3 and cvy[1] <= cy1 + 1e-3
+        assert bvx[0] >= bx0 - 1e-3 and bvx[1] <= bx1 + 1e-3
+        assert bvy[0] >= by0 - 1e-3 and bvy[1] <= by1 + 1e-3
+
+        # 3. S-Scan zoom-out cannot exceed its initial aspect-fitted view bounds
+        s_init_x, s_init_y = aw.sscan_view.plot.viewRange()
+        aw.sscan_view.plot.setXRange(s_init_x[0] - 80.0, s_init_x[1] + 80.0, padding=0.0)
+        aw.sscan_view.plot.setYRange(s_init_y[0] - 80.0, s_init_y[1] + 80.0, padding=0.0)
+        _flush(app, 6)
+        svx, svy = aw.sscan_view.plot.viewRange()
+        assert (svx[1] - svx[0]) <= (s_init_x[1] - s_init_x[0]) + 0.05
+        assert (svy[1] - svy[0]) <= (s_init_y[1] - s_init_y[0]) + 0.05
+
+        # 4. A-Scan Amplitude (X) axis is strictly fixed; only Depth/Time (Y) zooms (and clamps)
+        a_vb = aw.ascan_view.plot.getViewBox()
+        assert a_vb.state["mouseEnabled"] == [False, True]
+        ax0, ax1 = aw.ascan_view.plot.viewRange()[0]
+        ay0, ay1 = aw.ascan_view._full_y_bounds
+
+        # Attempt to zoom IN on Amplitude X -> must stay locked
+        aw.ascan_view.plot.setXRange(10.0, 50.0, padding=0.0)
+        _flush(app, 4)
+        cur_x0, cur_x1 = aw.ascan_view.plot.viewRange()[0]
+        assert abs(cur_x0 - ax0) <= 1e-2 and abs(cur_x1 - ax1) <= 1e-2
+
+        # Attempt to zoom OUT on Amplitude X -> must stay locked
+        aw.ascan_view.plot.setXRange(-100.0, 950.0, padding=0.0)
+        _flush(app, 4)
+        cur_x0, cur_x1 = aw.ascan_view.plot.viewRange()[0]
+        assert abs(cur_x0 - ax0) <= 1e-2 and abs(cur_x1 - ax1) <= 1e-2
+
+        # Zoom IN on Depth Y -> works freely
+        mid_y = 0.5 * (ay0 + ay1)
+        aw.ascan_view.plot.setYRange(mid_y - 1.5, mid_y + 1.5, padding=0.0)
+        _flush(app, 4)
+        zy0, zy1 = aw.ascan_view.plot.viewRange()[1]
+        assert (zy1 - zy0) < 0.7 * (ay1 - ay0)
+
+        # Zoom OUT on Depth Y beyond data bounds -> clamps strictly to [ay0, ay1]
+        aw.ascan_view.plot.setYRange(ay0 - 50.0, ay1 + 50.0, padding=0.0)
+        _flush(app, 4)
+        zy0, zy1 = aw.ascan_view.plot.viewRange()[1]
+        assert zy0 >= ay0 - 1e-3 and zy1 <= ay1 + 1e-3
+    finally:
+        win.close()
+        _flush(app)
+

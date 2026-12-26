@@ -95,7 +95,7 @@ class SScanView(QWidget):
         self.plot.showAxis("top", False)
         self._left_axis.setWidth(LEFT_AXIS_WIDTH_PX)
         self._bottom_axis.setHeight(BOTTOM_AXIS_HEIGHT_PX)
-        self.plot.plotItem.layout.setContentsMargins(0, 2, 8, 2)
+        self.plot.plotItem.layout.setContentsMargins(0, 1, 2, 1)
         self.plot.getViewBox().setDefaultPadding(0.0)
 
         self.img_item = pg.ImageItem()
@@ -214,16 +214,39 @@ class SScanView(QWidget):
             top_pad = min(2.5, max(0.8, overlay.thickness_mm * 0.25))
             self._data_bounds = (v_min, v_max, w_min, w_max)
             self._full_bounds = (v_min, v_max, w_min - top_pad, w_max)
+            self._apply_zoom_limits()
             self.reset_zoom()
+
+    def _apply_zoom_limits(self) -> None:
+        if self._full_bounds is None:
+            return
+        v_min, v_max, w_min, w_max = self._full_bounds
+        data_w = max(1e-6, v_max - v_min)
+        data_h = max(1e-6, w_max - w_min)
+        vb = self.plot.getViewBox()
+        vb.setLimits(
+            xMin=v_min,
+            xMax=v_max,
+            maxXRange=data_w,
+            yMin=w_min,
+            yMax=w_max,
+            maxYRange=data_h,
+        )
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        if self._full_bounds is not None:
+            self._apply_zoom_limits()
 
     def reset_zoom(self) -> None:
         if self._full_bounds is None:
             return
         v_min, v_max, w_min, w_max = self._full_bounds
+        self._apply_zoom_limits()
         self._updating_image = True
         try:
-            self.plot.setXRange(v_min, v_max, padding=0.04)
-            self.plot.setYRange(w_min, w_max, padding=0.02)
+            self.plot.setXRange(v_min, v_max, padding=0.0)
+            self.plot.setYRange(w_min, w_max, padding=0.0)
         finally:
             self._updating_image = False
         if self._video_smooth and self._has_renderable_data():

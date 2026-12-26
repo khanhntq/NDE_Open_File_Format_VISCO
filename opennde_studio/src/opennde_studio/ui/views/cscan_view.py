@@ -96,7 +96,7 @@ class CScanView(QWidget):
         self.plot.showAxis("top", False)
         self._left_axis.setWidth(LEFT_AXIS_WIDTH_PX)
         self._bottom_axis.setHeight(BOTTOM_AXIS_HEIGHT_PX)
-        self.plot.plotItem.layout.setContentsMargins(0, 2, 8, 2)
+        self.plot.plotItem.layout.setContentsMargins(0, 1, 2, 1)
         self.plot.getViewBox().setDefaultPadding(0.0)
 
         self.img_item = pg.ImageItem()
@@ -339,6 +339,15 @@ class CScanView(QWidget):
         self._prepared_raw = np.ascontiguousarray(raw, dtype=np.float32)
         self._full_bounds = (x0, x1, y0, y1)
         self._last_render_key = None
+        vb = self.plot.getViewBox()
+        vb.setLimits(
+            xMin=x0,
+            xMax=x1,
+            maxXRange=max(1e-6, x1 - x0),
+            yMin=y0,
+            yMax=y1,
+            maxYRange=max(1e-6, y1 - y0),
+        )
 
     def _canvas_px(self) -> tuple[int, int]:
         rect = self.plot.plotItem.vb.sceneBoundingRect()
@@ -428,8 +437,8 @@ class CScanView(QWidget):
         x0, x1, y0, y1 = self._full_bounds
         self._updating_image = True
         try:
-            self.plot.setXRange(x0, x1, padding=0.01)
-            self.plot.setYRange(y0, y1, padding=0.02)
+            self.plot.setXRange(x0, x1, padding=0.0)
+            self.plot.setYRange(y0, y1, padding=0.0)
         finally:
             self._updating_image = False
         if self._video_smooth and self._prepared_raw is not None:

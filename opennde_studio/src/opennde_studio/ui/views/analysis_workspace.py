@@ -224,7 +224,7 @@ class AnalysisWorkspace(QWidget):
                 return
             self._syncing_zoom = True
             try:
-                self.sscan_view.plot.setXRange(v_lo, v_hi, padding=0.02)
+                self.sscan_view.plot.setXRange(v_lo, v_hi, padding=0.0)
                 self._last_sscan_target_range = self._snapshot_sscan_target_range()
             finally:
                 self._syncing_zoom = False
@@ -241,11 +241,11 @@ class AnalysisWorkspace(QWidget):
         scale = self._bscan_to_depth_factor()
         self._syncing_zoom = True
         try:
-            self.sscan_view.plot.setXRange(v_lo, v_hi, padding=0.02)
-            self.sscan_view.plot.setYRange(sync_w0, sync_w1, padding=0.02)
+            self.sscan_view.plot.setXRange(v_lo, v_hi, padding=0.0)
+            self.sscan_view.plot.setYRange(sync_w0, sync_w1, padding=0.0)
             self._last_sscan_target_range = self._snapshot_sscan_target_range()
-            self.bscan_view.plot.setYRange(sync_w0 / scale, sync_w1 / scale, padding=0.02)
-            self.ascan_view.plot.setYRange(sync_w0, sync_w1, padding=0.02)
+            self.bscan_view.plot.setYRange(sync_w0 / scale, sync_w1 / scale, padding=0.0)
+            self.ascan_view.plot.setYRange(sync_w0, sync_w1, padding=0.0)
         finally:
             self._syncing_zoom = False
 
@@ -385,7 +385,7 @@ class AnalysisWorkspace(QWidget):
 
         if self._cscan.secondary_axis_kind in ("v_mm", "corrected_v_mm"):
             if vx1 - vx0 >= 0.5:
-                self.cscan_view.plot.setYRange(vx0, vx1, padding=0.02)
+                self.cscan_view.plot.setYRange(vx0, vx1, padding=0.0)
             return
 
         if self._cscan.secondary_axis_kind != "angle":
@@ -412,7 +412,7 @@ class AnalysisWorkspace(QWidget):
         if len(visible_angles) >= 2:
             a_lo, a_hi = min(visible_angles), max(visible_angles)
             if a_hi - a_lo >= 0.5:
-                self.cscan_view.plot.setYRange(a_lo, a_hi, padding=0.02)
+                self.cscan_view.plot.setYRange(a_lo, a_hi, padding=0.0)
 
     # ------------------------------------------------------------------
     # Group & Layout Management

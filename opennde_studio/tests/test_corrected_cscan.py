@@ -177,8 +177,9 @@ def test_gui_corrected_cscan_toggle_weld_overlay_linked_zoom_and_dual_sided(tmp_
         assert aw._cscan.secondary_axis_kind == "corrected_v_mm"
         assert "[Corrected]" in aw.cscan_view.title_label.text()
         assert len(aw.cscan_view._weld_lines) >= 3  # Centerline + bevel edges!
-        assert "Index V" in aw.cscan_view.plot.getAxis("left").labelText
-        assert "Tâm=0" in aw.cscan_view.plot.getAxis("left").labelText
+        assert aw.cscan_view.plot.getAxis("left").labelText == ""
+        assert "Index V" in aw.cscan_view.plot.getAxis("left").logical_label
+        assert "Tâm=0" in aw.cscan_view.plot.getAxis("left").logical_label
 
         # 3. Verify 1:1 Linked Zoom between Corrected C-Scan Y (Index V) and S-Scan X (Index V)
         aw.cscan_view.plot.setYRange(-6.0, 6.0, padding=0.0)
@@ -195,11 +196,11 @@ def test_gui_corrected_cscan_toggle_weld_overlay_linked_zoom_and_dual_sided(tmp_
         app.processEvents()
         assert len(aw.cscan_view._weld_lines) >= 3
 
-        # 5. Live EN switch updates Corrected C-Scan button and axis label
+        # 5. Live EN switch updates Corrected C-Scan button and axis logical label
         win.ribbon.lang_combo.setCurrentIndex(1)
         app.processEvents()
         assert win.ribbon.corrected_cscan_btn.text() == "Corrected C-Scan: ON"
-        assert "Index Axis V" in aw.cscan_view.plot.getAxis("left").labelText
+        assert "Index Axis V" in aw.cscan_view.plot.getAxis("left").logical_label
 
         # 6. Dual-Sided Combined (90° + 270°) Hitech NDT in Corrected C-Scan merges both sides across V=0!
         merged = tmp_path / "Hitech_Dual_Corrected.nde"
