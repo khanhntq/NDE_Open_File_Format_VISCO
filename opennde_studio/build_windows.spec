@@ -22,7 +22,7 @@ SRC = ROOT / "src" / "opennde_studio"
 def _read_app_version() -> str:
     init_text = (SRC / "__init__.py").read_text(encoding="utf-8")
     m = re.search(r'__version__\s*=\s*"([^"]+)"', init_text)
-    return m.group(1) if m else "1.7.0"
+    return m.group(1) if m else "1.8.0"
 
 
 def _build_win32_version_info(version_str: str):

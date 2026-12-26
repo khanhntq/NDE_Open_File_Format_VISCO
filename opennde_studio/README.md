@@ -7,9 +7,12 @@
 
 **OpenNDE Studio** là phần mềm phân tích dữ liệu kiểm tra không phá hủy (NDT) và **gộp/nối nhiều file dữ liệu quét mối hàn (`.nde`)** cho Windows 10/11 (64-bit), tuân thủ chuẩn mở **NDE Open File Format v4.4.0** với giao diện trực quan lấy cảm hứng từ phong cách phân tích siêu âm công nghiệp hiện đại.
 
-## Tính năng chính (v1.7.0)
+## Tính năng chính (v1.8.0)
 
-- **Thanh thước trục màu chuẩn Evident/Olympus OmniPC & Căn chỉnh tuyệt đối C-Scan ↔ B-Scan**:
+- **Thanh thước trục màu chuẩn Evident/Olympus OmniPC thu gọn tối đa & Căn chỉnh tuyệt đối C-Scan ↔ B-Scan**:
+  - Ẩn toàn bộ dòng chữ giải thích trục (chỉ giữ dải màu chuẩn + số vạch chia đậm rõ nét, tooltip giữ tên trục song ngữ), thu gọn kích thước (`LEFT = 38 px`, `RIGHT = 34 px`, `BOTTOM = 20 px`) để tối đa hóa vùng hiển thị dữ liệu (**+34 px ngang, +18 px dọc/hàng**).
+  - Khóa zoom-out tối đa về đúng biên dữ liệu ban đầu trên cả 4 khung (**C/B/S/A-Scan**), không thừa khoảng trống ngoài dữ liệu.
+  - Cố định hoàn toàn **trục Biên độ (X) trên A-Scan** (chỉ cho phép zoom/pan theo trục độ sâu / thời gian Y).
   - Đồng bộ kích thước và vị trí viewport trục `Scan` giữa **C-Scan** và **B-Scan** chính xác từng pixel (`Δleft = 0.0 px`, `Δwidth = 0.0 px`) bằng cách bỏ trục `Thời gian (µs)` bên phải B-Scan (chuyển hiển thị cố định bên phải A-Scan), khóa kích thước thanh trục cố định và đồng bộ `QSplitter` giữa hai hàng.
   - Bảng màu trục chuẩn Olympus OmniPC: **Độ sâu thực / Đường âm (`UT`)** = tím (`#A174AE`), **Scan** = xanh cổ vịt (`#009BA8`), **Index** = xanh ngọc (`#22AD80`), **VPA / Góc chùm âm** = xám (`#9AA3AE`), **Biên độ xung (`Amplitude`)** = vàng nhạt (`#E6EA7E`), **Thời gian truyền âm (`Time`)** = tím nhạt (`#C6A9D0`). Trục trái C-Scan tự chuyển từ xám (Uncorrected) sang xanh ngọc (Corrected/Linear).
 - **Bảng màu Evident `.pal` chính hãng & Nạp bảng màu `.pal` tùy chỉnh**:
@@ -60,7 +63,7 @@ pytest -v
 ```powershell
 cd opennde_studio
 pyinstaller --clean --noconfirm build_windows.spec
-# Tạo bộ cài đặt OpenNDE_Studio_Setup_v1.7.0_x64.exe bằng Inno Setup:
+# Tạo bộ cài đặt OpenNDE_Studio_Setup_v1.8.0_x64.exe bằng Inno Setup:
 iscc installer\opennde_studio.iss
 # (Tùy chọn) Ký số Authenticode cục bộ bằng USB Token phần cứng & kiểm tra RFC 3161:
 .\scripts\sign_windows.ps1

@@ -3,7 +3,7 @@
 
 #define MyAppName "OpenNDE Studio"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.7.0"
+  #define MyAppVersion "1.8.0"
 #endif
 #define MyAppPublisher "Vietnam Inspection Solutions Co., Ltd. (VISCO)"
 #define MyAppURL "https://visco.com.vn"
