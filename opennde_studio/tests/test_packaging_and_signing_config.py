@@ -15,6 +15,7 @@ def test_pyinstaller_spec_disables_upx_and_embeds_pe_metadata() -> None:
     assert 'StringStruct("ProductName", "OpenNDE Studio")' in spec_text
     assert 'StringStruct("OriginalFilename", "OpenNDE_Studio.exe")' in spec_text
     assert "version=WIN_VERSION_INFO" in spec_text
+    assert "resources/palettes" in spec_text
 
 
 def test_inno_setup_script_has_consistent_pe_metadata_and_conditional_signtool() -> None:

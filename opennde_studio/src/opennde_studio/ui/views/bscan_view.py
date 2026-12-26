@@ -9,7 +9,7 @@ import pyqtgraph as pg
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from opennde_studio.dsp.colormaps import get_lut, is_light_palette
+from opennde_studio.dsp.colormaps import DEFAULT_PALETTE_NAME, get_lut, is_light_palette
 from opennde_studio.dsp.interpolation import (
     DEFAULT_SMOOTH_MODEL,
     SMOOTH_MODEL_BSPLINE,
@@ -35,7 +35,7 @@ class BScanView(QWidget):
         self._y_axis_kind = "depth_mm"
         self._us_per_mm = 0.0
         self._angle_deg = 0.0
-        self._palette_name = "OmniScan Classic (White BG)"
+        self._palette_name = DEFAULT_PALETTE_NAME
         self._is_bipolar = False
         self._video_smooth = True
         self._smooth_model = DEFAULT_SMOOTH_MODEL
@@ -200,7 +200,7 @@ class BScanView(QWidget):
         y_axis_kind: str = "depth_mm",
         us_per_mm: float = 0.0,
         is_bipolar: bool = False,
-        palette_name: str = "OmniScan Classic (White BG)",
+        palette_name: str = DEFAULT_PALETTE_NAME,
         reset_range: bool = True,
     ) -> None:
         self._raw_data = np.asarray(data_2d, dtype=np.float32)

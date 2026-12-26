@@ -11,7 +11,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from opennde_studio.dsp.colormaps import is_light_palette
+from opennde_studio.dsp.colormaps import DEFAULT_PALETTE_NAME, is_light_palette
 from opennde_studio.i18n import i18n, tr
 
 
@@ -20,7 +20,7 @@ class AScanView(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._palette_name = "OmniScan Classic (White BG)"
+        self._palette_name = DEFAULT_PALETTE_NAME
         self._full_x_bounds: tuple[float, float] = (0.0, 115.0)
         self._full_y_bounds: tuple[float, float] = (0.0, 25.0)
         self._last_group_name = ""

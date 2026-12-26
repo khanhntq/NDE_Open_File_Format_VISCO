@@ -16,7 +16,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from opennde_studio.dsp.colormaps import PALETTE_REGISTRY
+from opennde_studio.dsp.colormaps import (
+    DEFAULT_PALETTE_NAME,
+    is_custom_palette,
+    list_palette_names,
+)
 from opennde_studio.dsp.interpolation import (
     SMOOTH_MODEL_BSPLINE,
     SMOOTH_MODEL_CATMULL_ROM,
@@ -62,6 +66,8 @@ class OmniPcRibbon(QWidget):
     layout_changed = Signal(str)  # "A-B-C-S" | "A-C-S" | "B-S-A" | "C-Scan"
     group_changed = Signal(int)
     palette_changed = Signal(str)
+    load_pal_requested = Signal()
+    remove_pal_requested = Signal(str)
     merged_bscan_toggled = Signal(bool)
     corrected_cscan_toggled = Signal(bool)
     weld_overlay_toggled = Signal(bool)
@@ -300,9 +306,27 @@ class OmniPcRibbon(QWidget):
         self.palette_lbl = QLabel(tr("lbl.palette"))
         lay.addWidget(self.palette_lbl)
         self.palette_combo = QComboBox()
-        self.palette_combo.addItems(list(PALETTE_REGISTRY.keys()))
-        self.palette_combo.currentTextChanged.connect(self.palette_changed.emit)
+        self.palette_combo.setMinimumWidth(148)
+        self.palette_combo.addItems(list_palette_names())
+        self.palette_combo.setCurrentText(DEFAULT_PALETTE_NAME)
+        self.palette_combo.currentTextChanged.connect(self._on_palette_combo_changed)
         lay.addWidget(self.palette_combo)
+
+        self.load_pal_btn = QPushButton(tr("btn.load_pal"))
+        self.load_pal_btn.setToolTip(tr("tooltip.load_pal"))
+        self.load_pal_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.load_pal_btn.clicked.connect(self.load_pal_requested.emit)
+        lay.addWidget(self.load_pal_btn)
+
+        self.remove_pal_btn = QPushButton(tr("btn.remove_pal"))
+        self.remove_pal_btn.setFixedWidth(26)
+        self.remove_pal_btn.setToolTip(tr("tooltip.remove_pal"))
+        self.remove_pal_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.remove_pal_btn.setVisible(False)
+        self.remove_pal_btn.clicked.connect(
+            lambda: self.remove_pal_requested.emit(self.palette_combo.currentText())
+        )
+        lay.addWidget(self.remove_pal_btn)
 
         self.video_smooth_btn = QPushButton(tr("btn.video_smooth_on"))
         self.video_smooth_btn.setCheckable(True)
@@ -412,6 +436,10 @@ class OmniPcRibbon(QWidget):
         self.cscan_mode_combo.setItemText(1, tr("cscan_mode.tof"))
 
         self.palette_lbl.setText(tr("lbl.palette"))
+        self.load_pal_btn.setText(tr("btn.load_pal"))
+        self.load_pal_btn.setToolTip(tr("tooltip.load_pal"))
+        self.remove_pal_btn.setText(tr("btn.remove_pal"))
+        self.remove_pal_btn.setToolTip(tr("tooltip.remove_pal"))
         self.video_smooth_btn.setText(
             tr("btn.video_smooth_on") if self.video_smooth_btn.isChecked() else tr("btn.video_smooth_off")
         )
@@ -464,6 +492,24 @@ class OmniPcRibbon(QWidget):
                 self.gate_len_spin.value(),
                 self.gate_thresh_spin.value(),
             )
+
+    def _on_palette_combo_changed(self, palette_name: str) -> None:
+        self.remove_pal_btn.setVisible(is_custom_palette(palette_name))
+        if palette_name:
+            self.palette_changed.emit(palette_name)
+
+    def refresh_palette_list(self, selected_name: str | None = None) -> None:
+        target = selected_name or self.palette_combo.currentText() or DEFAULT_PALETTE_NAME
+        names = list_palette_names()
+        self.palette_combo.blockSignals(True)
+        self.palette_combo.clear()
+        self.palette_combo.addItems(names)
+        if target in names:
+            self.palette_combo.setCurrentText(target)
+        elif DEFAULT_PALETTE_NAME in names:
+            self.palette_combo.setCurrentText(DEFAULT_PALETTE_NAME)
+        self.palette_combo.blockSignals(False)
+        self.remove_pal_btn.setVisible(is_custom_palette(self.palette_combo.currentText()))
 
     def _on_video_smooth_toggled(self, checked: bool) -> None:
         self.video_smooth_btn.setText(tr("btn.video_smooth_on") if checked else tr("btn.video_smooth_off"))

@@ -9,7 +9,7 @@ import pyqtgraph as pg
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from opennde_studio.dsp.colormaps import get_lut, is_light_palette
+from opennde_studio.dsp.colormaps import DEFAULT_PALETTE_NAME, get_lut, is_light_palette
 from opennde_studio.dsp.interpolation import (
     DEFAULT_SMOOTH_MODEL,
     SMOOTH_MODEL_BSPLINE,
@@ -37,7 +37,7 @@ class SScanView(QWidget):
         self._reconstructors: list[SScanReconstructor] = []
         self._overlay: WeldOverlayGeometry | None = None
         self._title_text: str = ""
-        self._palette_name = "OmniScan Classic (White BG)"
+        self._palette_name = DEFAULT_PALETTE_NAME
         self._video_smooth = True
         self._smooth_model = DEFAULT_SMOOTH_MODEL
         self._last_comp_image: SScanImage | None = None
@@ -86,8 +86,15 @@ class SScanView(QWidget):
         self.plot.getAxis("bottom").enableAutoSIPrefix(False)
 
         self.img_item = pg.ImageItem()
+        self.img_item.setZValue(0)
         self.img_item.setLevels((0.0, 100.0))
         self.plot.addItem(self.img_item)
+
+        self._nan_mask_item = pg.ImageItem()
+        self._nan_mask_item.setZValue(0.5)
+        self._last_nan_mask: np.ndarray | None = None
+        self._last_nan_bounds: tuple[float, float, float, float] | None = None
+        self.plot.addItem(self._nan_mask_item)
 
         self._apply_canvas_theme(self._palette_name)
         self.plot.plotItem.vb.sigRangeChanged.connect(self._on_view_range_changed)
@@ -115,6 +122,7 @@ class SScanView(QWidget):
             self.plot.getAxis("left").setTextPen("#A8E6B8")
             self.plot.getAxis("bottom").setTextPen("#C9B8F8")
         self.img_item.setLookupTable(get_lut(palette_name))
+        self._update_nan_mask_item()
 
     def retranslate_ui(self, _lang: str = "") -> None:
         self._apply_canvas_theme(self._palette_name)
@@ -280,6 +288,9 @@ class SScanView(QWidget):
         for xv, xw in overlay.haz_polylines:
             self._overlay_items.append(self.plot.plot(xv, xw, pen=haz_pen))
 
+        for item in self._fan_items + self._overlay_items + self._ray_items:
+            item.setZValue(5)
+
         self.set_weld_overlay_visible(self._show_weld_overlay)
 
     def _refresh_rays(self) -> None:
@@ -417,7 +428,7 @@ class SScanView(QWidget):
                 imgs = [recon.reconstruct(sl) for recon, sl in self._last_raw_slices]
                 comp = composite_sscan_images(imgs)
                 self._apply_image_rect(
-                    np.nan_to_num(comp.image, nan=0.0),
+                    comp.image,
                     (comp.v_min_mm, comp.v_max_mm, comp.w_min_mm, comp.w_max_mm),
                 )
                 self._last_render_key = key
@@ -449,7 +460,7 @@ class SScanView(QWidget):
                 for recon, sl in self._last_raw_slices
             ]
             comp = composite_sscan_images(imgs)
-            self._apply_image_rect(np.nan_to_num(comp.image, nan=0.0), sub_bounds)
+            self._apply_image_rect(comp.image, sub_bounds)
             self._last_render_key = key
             return
 
@@ -461,7 +472,7 @@ class SScanView(QWidget):
             key = ("cart_raw", id(comp), full_b)
             if key == self._last_render_key:
                 return
-            self._apply_image_rect(np.nan_to_num(comp.image, nan=0.0), full_b)
+            self._apply_image_rect(comp.image, full_b)
             self._last_render_key = key
             return
 
@@ -490,17 +501,37 @@ class SScanView(QWidget):
         disp = resample_2d_bicubic(
             comp.image, u_coords, v_coords, method=self._smooth_model
         )
-        self._apply_image_rect(np.nan_to_num(disp, nan=0.0), sub_bounds)
+        self._apply_image_rect(disp, sub_bounds)
         self._last_render_key = key
 
+    def _update_nan_mask_item(self) -> None:
+        if self._last_nan_mask is None or self._last_nan_bounds is None:
+            self._nan_mask_item.clear()
+            return
+        bg_rgb = (255, 255, 255) if is_light_palette(self._palette_name) else (0, 0, 0)
+        mask = self._last_nan_mask
+        rgba = np.zeros((*mask.shape, 4), dtype=np.uint8)
+        rgba[mask, 0] = bg_rgb[0]
+        rgba[mask, 1] = bg_rgb[1]
+        rgba[mask, 2] = bg_rgb[2]
+        rgba[mask, 3] = 255
+        v0, v1, w0, w1 = self._last_nan_bounds
+        self._nan_mask_item.setImage(rgba, autoLevels=False)
+        self._nan_mask_item.setRect(QRectF(v0, w0, max(1e-6, v1 - v0), max(1e-6, w1 - w0)))
+
     def _apply_image_rect(
-        self, clean: np.ndarray, bounds: tuple[float, float, float, float]
+        self, raw_with_nan: np.ndarray, bounds: tuple[float, float, float, float]
     ) -> None:
         v0, v1, w0, w1 = bounds
+        nan_mask = ~np.isfinite(raw_with_nan)
+        clean = np.nan_to_num(raw_with_nan, nan=0.0)
         self._updating_image = True
         try:
             self.img_item.setImage(clean, autoLevels=False)
             self.img_item.setRect(QRectF(v0, w0, max(1e-6, v1 - v0), max(1e-6, w1 - w0)))
+            self._last_nan_mask = nan_mask if bool(np.any(nan_mask)) else None
+            self._last_nan_bounds = bounds if self._last_nan_mask is not None else None
+            self._update_nan_mask_item()
         finally:
             self._updating_image = False
 

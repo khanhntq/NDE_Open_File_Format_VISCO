@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from opennde_studio.dsp import (
+    DEFAULT_PALETTE_NAME,
     CScanResult,
     SScanReconstructor,
     compute_cscan_chunked,
@@ -114,11 +115,19 @@ class MergeWorkspace(QWidget):
         self._preview_items: list[pg.GraphicsObject] = []
         self._cut_lines: dict[tuple[int, int], pg.InfiniteLine] = {}
         self._suppress_table_signals = False
+        self._palette_name = DEFAULT_PALETTE_NAME
 
         self._build_ui()
         from opennde_studio.i18n import i18n
 
         i18n.language_changed.connect(self.retranslate_ui)
+
+    def set_palette(self, palette_name: str) -> None:
+        self._palette_name = palette_name
+        self.preview_sscan.set_palette(palette_name)
+        if self._plan and self._plan.segments:
+            self._render_timeline()
+            self._render_live_preview()
 
     def close_all_readers(self) -> None:
         for r in self._readers:
@@ -820,7 +829,7 @@ class MergeWorkspace(QWidget):
         if not self._plan or not self._plan.segments:
             return
 
-        lut = get_lut("OmniScan Classic (White BG)")
+        lut = get_lut(self._palette_name)
         n_seg = len(self._plan.segments)
         track_h = 1.0
         gap_h = 0.35
@@ -903,7 +912,7 @@ class MergeWorkspace(QWidget):
         if not self._plan or not self._plan.segments or not self._cscans:
             return
 
-        lut = get_lut("OmniScan Classic (White BG)")
+        lut = get_lut(self._palette_name)
         n_total = self._plan.merged_quantity
         mode: OverlapMode = self.overlap_combo.currentData()
         n_buckets = len(self._plan.buckets)
