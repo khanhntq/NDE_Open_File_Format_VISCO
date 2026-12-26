@@ -58,6 +58,36 @@ _TRANSLATIONS: dict[str, dict[str, str]] = {
     "cscan_mode.tof": {"vi": "Thời gian bay (µs)", "en": "Time of Flight (µs)"},
     # --- Display Ribbon ---
     "lbl.palette": {"vi": "Bảng màu:", "en": "Palette:"},
+    "btn.load_pal": {"vi": "+ .pal", "en": "+ .pal"},
+    "tooltip.load_pal": {
+        "vi": "Nhập file bảng màu .pal tùy chỉnh (Evident OmniScan XML v2.0 hoặc JASC-PAL)",
+        "en": "Import a custom .pal palette file (Evident OmniScan XML v2.0 or JASC-PAL)",
+    },
+    "btn.remove_pal": {"vi": "×", "en": "×"},
+    "tooltip.remove_pal": {
+        "vi": "Gỡ bỏ bảng màu .pal tùy chỉnh đang chọn",
+        "en": "Remove the currently selected custom .pal palette",
+    },
+    "dlg.pal_title": {
+        "vi": "Chọn file bảng màu .pal tùy chỉnh",
+        "en": "Select Custom .pal Palette File",
+    },
+    "dlg.pal_err_title": {
+        "vi": "Không thể nạp file bảng màu .pal",
+        "en": "Cannot Load Custom .pal Palette",
+    },
+    "dlg.pal_err_msg": {
+        "vi": "Lỗi đọc '{name}':\n{err}",
+        "en": "Failed to parse '{name}':\n{err}",
+    },
+    "status.pal_loaded": {
+        "vi": "Đã nạp bảng màu tùy chỉnh '{name}' từ {file}.",
+        "en": "Loaded custom palette '{name}' from {file}.",
+    },
+    "status.pal_removed": {
+        "vi": "Đã gỡ bảng màu tùy chỉnh '{name}'.",
+        "en": "Removed custom palette '{name}'.",
+    },
     "btn.merged_bscan_on": {"vi": "Merged B-Scan: BẬT", "en": "Merged B-Scan: ON"},
     "btn.merged_bscan_off": {"vi": "Merged B-Scan: TẮT", "en": "Merged B-Scan: OFF"},
     "btn.corrected_cscan_on": {"vi": "Corrected C-Scan: BẬT", "en": "Corrected C-Scan: ON"},

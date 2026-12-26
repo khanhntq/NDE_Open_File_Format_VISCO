@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from opennde_studio.dsp.colormaps import get_lut
+from opennde_studio.dsp.colormaps import DEFAULT_PALETTE_NAME, get_lut
 from opennde_studio.dsp.scaling import OmniPcReadout
 from opennde_studio.i18n import i18n, tr
 
@@ -114,7 +114,7 @@ class OmniPcReadoutStrip(QWidget):
         lay.addWidget(bar_frame)
 
         lay.addStretch(1)
-        self.set_palette("OmniScan Classic (White BG)")
+        self.set_palette(DEFAULT_PALETTE_NAME)
 
     def retranslate_ui(self, _lang: str = "") -> None:
         self.box_scan.set_label(tr("ro.scan"))

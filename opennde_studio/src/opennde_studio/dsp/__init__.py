@@ -1,6 +1,20 @@
 """DSP subpackage for scaling, colormaps, gates/C-Scan, S-Scan reconstruction, and weld overlay."""
 
-from .colormaps import PALETTE_REGISTRY, get_lut, get_pg_colormap, is_light_palette
+from .colormaps import (
+    DEFAULT_PALETTE_NAME,
+    PALETTE_REGISTRY,
+    PalPalette,
+    get_custom_palette_paths,
+    get_lut,
+    get_palette_source_path,
+    get_pg_colormap,
+    is_custom_palette,
+    is_light_palette,
+    list_palette_names,
+    parse_pal_file,
+    register_custom_pal_file,
+    unregister_custom_palette,
+)
 from .gates import (
     BScanResult,
     CScanResult,
@@ -41,8 +55,10 @@ from .sscan_reconstruct import (
 from .weld_overlay import WeldOverlayGeometry, compute_weld_overlay
 
 __all__ = [
+    "DEFAULT_PALETTE_NAME",
     "DEFAULT_SMOOTH_MODEL",
     "PALETTE_REGISTRY",
+    "PalPalette",
     "SMOOTH_MODEL_BSPLINE",
     "SMOOTH_MODEL_CATMULL_ROM",
     "VALID_SMOOTH_MODELS",
@@ -66,14 +82,21 @@ __all__ = [
     "compute_weld_overlay",
     "decode_status_flags",
     "fold_depth",
+    "get_custom_palette_paths",
     "get_lut",
+    "get_palette_source_path",
     "get_pg_colormap",
+    "is_custom_palette",
     "is_light_palette",
+    "list_palette_names",
     "normalize_smooth_model",
+    "parse_pal_file",
+    "register_custom_pal_file",
     "resample_2d_bicubic",
     "sample_2d_curvilinear_bicubic",
     "scale_values",
     "sigg_hadwiger_weights",
     "skew_flips_v_axis",
     "skew_sign_for_angle",
+    "unregister_custom_palette",
 ]

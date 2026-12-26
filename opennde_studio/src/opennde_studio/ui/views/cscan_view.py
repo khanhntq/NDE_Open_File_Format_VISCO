@@ -9,7 +9,7 @@ import pyqtgraph as pg
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from opennde_studio.dsp.colormaps import get_lut, is_light_palette
+from opennde_studio.dsp.colormaps import DEFAULT_PALETTE_NAME, get_lut, is_light_palette
 from opennde_studio.dsp.gates import CScanResult
 from opennde_studio.dsp.interpolation import (
     DEFAULT_SMOOTH_MODEL,
@@ -42,7 +42,7 @@ class CScanView(QWidget):
         self._group_name = ""
         self._gate_desc = "Gate A"
         self._mode = "peak"  # "peak" | "tof"
-        self._palette_name = "OmniScan Classic (White BG)"
+        self._palette_name = DEFAULT_PALETTE_NAME
         self._video_smooth = True
         self._smooth_model = DEFAULT_SMOOTH_MODEL
         self._prepared_raw: np.ndarray | None = None

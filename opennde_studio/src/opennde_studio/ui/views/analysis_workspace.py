@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QSplitter, QVBoxLayout, QWidget
 
 from opennde_studio.dsp import (
+    DEFAULT_PALETTE_NAME,
     CScanResult,
     OmniPcReadout,
     SScanReconstructor,
@@ -52,7 +53,7 @@ class AnalysisWorkspace(QWidget):
         self._bscan_y_axis_kind = "depth_mm"
         self._corrected_cscan = False
         self._corrected_v_cursor_mm: float | None = None
-        self._palette_name = "OmniScan Classic (White BG)"
+        self._palette_name = DEFAULT_PALETTE_NAME
         self._gate_a_start_s = 8.0e-6
         self._gate_a_len_s = 20.0e-6
         self._gate_a_thresh = 20.0

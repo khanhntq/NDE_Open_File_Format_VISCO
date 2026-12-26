@@ -19,6 +19,13 @@ from PySide6.QtWidgets import (
 )
 
 from opennde_studio import __app_name__, __company__, __nde_target_version__, __version__
+from opennde_studio.dsp.colormaps import (
+    DEFAULT_PALETTE_NAME,
+    get_custom_palette_paths,
+    list_palette_names,
+    register_custom_pal_file,
+    unregister_custom_palette,
+)
 from opennde_studio.dsp.interpolation import DEFAULT_SMOOTH_MODEL, normalize_smooth_model
 from opennde_studio.dsp.scaling import OmniPcReadout
 from opennde_studio.i18n import i18n, tr
@@ -47,6 +54,7 @@ class OpenNdeMainWindow(QMainWindow):
         self._demo_dir: tempfile.TemporaryDirectory[str] | None = None
         self._video_smooth_enabled: bool = True
         self._smooth_model: str = DEFAULT_SMOOTH_MODEL
+        self._palette_name: str = DEFAULT_PALETTE_NAME
 
         self._build_ui()
         self._wire_signals()
@@ -103,6 +111,8 @@ class OpenNdeMainWindow(QMainWindow):
         self.ribbon.layout_changed.connect(self.analysis_workspace.set_layout_preset)
         self.ribbon.group_changed.connect(self._on_group_changed)
         self.ribbon.palette_changed.connect(self._on_palette_changed)
+        self.ribbon.load_pal_requested.connect(self._on_load_custom_pal_dialog)
+        self.ribbon.remove_pal_requested.connect(self._on_remove_custom_pal)
         self.ribbon.video_smooth_toggled.connect(self._on_video_smooth_toggled)
         self.ribbon.smooth_model_changed.connect(self._on_smooth_model_changed)
         self.ribbon.merged_bscan_toggled.connect(self.analysis_workspace.set_merged_bscan)
@@ -134,12 +144,32 @@ class OpenNdeMainWindow(QMainWindow):
         model = normalize_smooth_model(str(qs.value("display/smooth_model", DEFAULT_SMOOTH_MODEL)))
         self._apply_smooth_settings(enabled, model, persist=False)
 
+        saved_pal_paths = qs.value("display/custom_palettes", [])
+        if isinstance(saved_pal_paths, str):
+            saved_pal_paths = [saved_pal_paths] if saved_pal_paths else []
+        for p_str in saved_pal_paths or []:
+            p_path = Path(str(p_str))
+            if p_path.is_file():
+                try:
+                    register_custom_pal_file(p_path)
+                except Exception:
+                    continue
+
+        saved_palette = str(qs.value("display/palette_name", DEFAULT_PALETTE_NAME))
+        if saved_palette not in list_palette_names():
+            saved_palette = DEFAULT_PALETTE_NAME
+        self._palette_name = saved_palette
+        self.ribbon.refresh_palette_list(selected_name=self._palette_name)
+        self._apply_palette(self._palette_name, persist=False)
+
     def _save_persisted_display_settings(self) -> None:
         if os.environ.get("PYTEST_CURRENT_TEST"):
             return
         qs = QSettings("VISCO", "OpenNDE Studio")
         qs.setValue("display/video_smooth_enabled", self._video_smooth_enabled)
         qs.setValue("display/smooth_model", self._smooth_model)
+        qs.setValue("display/palette_name", self._palette_name)
+        qs.setValue("display/custom_palettes", get_custom_palette_paths())
 
     def _apply_smooth_settings(
         self, enabled: bool, model: str, *, persist: bool = True
@@ -154,6 +184,48 @@ class OpenNdeMainWindow(QMainWindow):
         self.merge_workspace.preview_sscan.set_video_smooth(self._video_smooth_enabled)
         if persist:
             self._save_persisted_display_settings()
+
+    def _apply_palette(self, palette_name: str, *, persist: bool = True) -> None:
+        self._palette_name = palette_name
+        self.analysis_workspace.set_palette(palette_name)
+        self.merge_workspace.set_palette(palette_name)
+        self.readout_strip.set_palette(palette_name)
+        if persist:
+            self._save_persisted_display_settings()
+
+    def load_custom_pal_file(self, path: str | Path) -> str:
+        """Import a custom .pal file, add it to the palette selector, and activate it immediately."""
+        pal_path = Path(path)
+        pal_name = register_custom_pal_file(pal_path)
+        self.ribbon.refresh_palette_list(selected_name=pal_name)
+        self._apply_palette(pal_name, persist=True)
+        self.statusBar().showMessage(tr("status.pal_loaded", name=pal_name, file=pal_path.name))
+        return pal_name
+
+    def _on_load_custom_pal_dialog(self) -> None:
+        path_str, _ = QFileDialog.getOpenFileName(
+            self,
+            tr("dlg.pal_title"),
+            "",
+            "Palette Files (*.pal);;All Files (*)",
+        )
+        if not path_str:
+            return
+        pal_path = Path(path_str)
+        try:
+            self.load_custom_pal_file(pal_path)
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                tr("dlg.pal_err_title"),
+                tr("dlg.pal_err_msg", name=pal_path.name, err=exc),
+            )
+
+    def _on_remove_custom_pal(self, palette_name: str) -> None:
+        if unregister_custom_palette(palette_name):
+            self.ribbon.refresh_palette_list(selected_name=DEFAULT_PALETTE_NAME)
+            self._apply_palette(DEFAULT_PALETTE_NAME, persist=True)
+            self.statusBar().showMessage(tr("status.pal_removed", name=palette_name))
 
     def _on_language_changed(self, _lang: str) -> None:
         if self._active_reader is None:
@@ -251,9 +323,8 @@ class OpenNdeMainWindow(QMainWindow):
         self.ribbon.set_gate_a_values(g_start_us, g_len_us, g_thr)
 
     def _on_palette_changed(self, palette_name: str) -> None:
-        self.analysis_workspace.set_palette(palette_name)
-        self.merge_workspace.preview_sscan.set_palette(palette_name)
-        self.readout_strip.set_palette(palette_name)
+        if palette_name:
+            self._apply_palette(palette_name, persist=True)
 
     def _on_video_smooth_toggled(self, enabled: bool) -> None:
         self._video_smooth_enabled = bool(enabled)

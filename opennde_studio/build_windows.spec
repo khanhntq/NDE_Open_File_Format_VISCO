@@ -95,6 +95,7 @@ a = Analysis(
     datas=[
         (str(SRC / "resources" / "schemas" / "*.json"), "opennde_studio/resources/schemas"),
         (str(SRC / "resources" / "themes" / "*.qss"), "opennde_studio/resources/themes"),
+        (str(SRC / "resources" / "palettes" / "*.pal"), "opennde_studio/resources/palettes"),
         (str(ROOT / "LICENSE"), "."),
         (str(ROOT / "NOTICE"), "."),
         (str(ROOT / "THIRD_PARTY_LICENSES.md"), "."),

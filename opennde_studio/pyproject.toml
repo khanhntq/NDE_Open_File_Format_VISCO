@@ -45,6 +45,7 @@ where = ["src"]
 opennde_studio = [
   "resources/schemas/*.json",
   "resources/themes/*.qss",
+  "resources/palettes/*.pal",
   "resources/icons/*",
 ]
 
