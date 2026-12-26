@@ -1,0 +1,150 @@
+"""Evident / Olympus OmniPC colored ruler AxisItem and axis color convention constants.
+
+Color conventions matching Evident / Olympus OmniPC (and user specification):
+- UT TrueDepth / Sound Path (``ut``):       Purple (tím)       — ``#A174AE``
+- Scan axis (``scan``):                     Teal (xanh cổ vịt) — ``#009BA8``
+- Index axis (``index``):                   Jade (xanh ngọc)   — ``#22AD80``
+- VPA / Beam Angle axis (``vpa``):          Gray (xám)         — ``#8F98A3``
+- Echo Amplitude axis (``amplitude``):      Light Yellow       — ``#E6EA7E``
+- Time-of-Flight companion axis (``time``): Soft Purple        — ``#C5A5CF``
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import pyqtgraph as pg
+from PySide6.QtCore import QRectF
+from PySide6.QtGui import QBrush, QColor, QFont, QPen
+
+
+@dataclass(frozen=True, slots=True)
+class OlympusAxisStyle:
+    """Visual styling for a single Olympus OmniPC colored ruler bar."""
+
+    role: str
+    fill: str
+    border: str
+    text: str
+    tick: str
+
+
+OLYMPUS_AXIS_STYLES: dict[str, OlympusAxisStyle] = {
+    # UT TrueDepth / Sound Path — Purple (tím)
+    "ut": OlympusAxisStyle(
+        role="ut",
+        fill="#A174AE",
+        border="#6D437A",
+        text="#1A0C20",
+        tick="#2D1536",
+    ),
+    # Scan axis — Teal (xanh cổ vịt)
+    "scan": OlympusAxisStyle(
+        role="scan",
+        fill="#009BA8",
+        border="#006670",
+        text="#05181C",
+        tick="#072830",
+    ),
+    # Index axis — Jade / turquoise green (xanh ngọc)
+    "index": OlympusAxisStyle(
+        role="index",
+        fill="#22AD80",
+        border="#147555",
+        text="#052117",
+        tick="#0A3324",
+    ),
+    # VPA / Beam Angle axis — Gray (xám)
+    "vpa": OlympusAxisStyle(
+        role="vpa",
+        fill="#9AA3AE",
+        border="#646E7A",
+        text="#111827",
+        tick="#1F2937",
+    ),
+    # Echo Amplitude axis — Light Yellow (vàng nhạt)
+    "amplitude": OlympusAxisStyle(
+        role="amplitude",
+        fill="#E6EA7E",
+        border="#A9AE42",
+        text="#1D2005",
+        tick="#33380A",
+    ),
+    # Companion Time-of-Flight (µs) axis on A-Scan — Soft Purple
+    "time": OlympusAxisStyle(
+        role="time",
+        fill="#C6A9D0",
+        border="#8C6699",
+        text="#1A0C20",
+        tick="#2D1536",
+    ),
+}
+
+# Shared pixel metrics guaranteeing pixel-exact Scan viewport alignment across C-Scan & B-Scan
+LEFT_AXIS_WIDTH_PX = 66
+RIGHT_AXIS_WIDTH_PX = 54
+BOTTOM_AXIS_HEIGHT_PX = 38
+
+
+class OlympusAxisItem(pg.AxisItem):
+    """PyQtGraph AxisItem painted as an authentic Olympus OmniPC solid colored ruler bar."""
+
+    def __init__(
+        self,
+        orientation: str,
+        role: str = "ut",
+        **kwargs,
+    ) -> None:
+        self._olympus_style: OlympusAxisStyle = OLYMPUS_AXIS_STYLES.get(
+            role, OLYMPUS_AXIS_STYLES["ut"]
+        )
+        super().__init__(orientation=orientation, **kwargs)
+        self.enableAutoSIPrefix(False)
+        tick_font = QFont("Segoe UI", 8)
+        tick_font.setBold(True)
+        self.setTickFont(tick_font)
+        self.setStyle(autoExpandTextSpace=False, tickLength=-6, tickTextOffset=3)
+        self._apply_olympus_pens()
+
+    @property
+    def olympus_role(self) -> str:
+        return self._olympus_style.role
+
+    @property
+    def olympus_style(self) -> OlympusAxisStyle:
+        return self._olympus_style
+
+    def set_olympus_role(self, role: str) -> None:
+        style = OLYMPUS_AXIS_STYLES.get(role, OLYMPUS_AXIS_STYLES["ut"])
+        self._olympus_style = style
+        self._apply_olympus_pens()
+        self.picture = None
+        self.update()
+
+    def _apply_olympus_pens(self) -> None:
+        st = self._olympus_style
+        self.setPen(pg.mkPen(st.tick, width=1.1))
+        self.setTextPen(pg.mkPen(st.text))
+
+    def setLabel(self, text=None, units=None, unitPrefix=None, **args):  # type: ignore[override]
+        # Force crisp high-contrast label color matching the solid ruler bar
+        args["color"] = self._olympus_style.text
+        args.setdefault("font-size", "9pt")
+        args.setdefault("font-weight", "bold")
+        return super().setLabel(text=text, units=units, unitPrefix=unitPrefix, **args)
+
+    def paint(self, p, opt, widget) -> None:  # type: ignore[override]
+        st = self._olympus_style
+        # Note: AxisItem.boundingRect() expands over the entire ViewBox for grid lines.
+        # Restrict the solid ruler bar fill strictly to the laid-out axis strip size().
+        sz = self.size()
+        rect = QRectF(0.0, 0.0, float(sz.width()), float(sz.height())).adjusted(
+            0.5, 0.5, -0.5, -0.5
+        )
+        if rect.width() > 0.0 and rect.height() > 0.0:
+            p.save()
+            p.fillRect(rect, QBrush(QColor(st.fill)))
+            p.setPen(QPen(QColor(st.border), 1.0))
+            p.drawRect(rect)
+            p.restore()
+        super().paint(p, opt, widget)

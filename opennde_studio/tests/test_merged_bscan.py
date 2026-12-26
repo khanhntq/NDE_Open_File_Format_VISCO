@@ -132,7 +132,7 @@ def test_linear_paut_merged_bscan_stays_truedepth_with_varying_offsets(tmp_path:
 
 
 def test_gui_bscan_axes_and_toggle_merged_vs_single_bilingual() -> None:
-    """GUI BScanView switches left axis between Sound Path PA (Merged Sectorial) and Depth (Single Beam) with right Time axis."""
+    """GUI BScanView switches left axis between Sound Path PA and Depth while hiding right axis; AScanView keeps Time axis."""
     app = _get_app()
     set_language("vi")
     win = OpenNdeMainWindow()
@@ -145,14 +145,16 @@ def test_gui_bscan_axes_and_toggle_merged_vs_single_bilingual() -> None:
 
         assert aw._bscan_y_axis_kind == "sound_path_mm"
         assert "Đường âm" in aw.bscan_view.plot.getAxis("left").labelText
-        assert "Thời gian" in aw.bscan_view.plot.getAxis("right").labelText
-        assert aw.bscan_view.plot.getAxis("right").isVisible()
+        assert not aw.bscan_view.plot.getAxis("right").isVisible()
+        assert aw.ascan_view.plot.getAxis("right").isVisible()
+        assert "Thời gian" in aw.ascan_view.plot.getAxis("right").labelText
 
         # Switch live to English
         set_language("en")
         app.processEvents()
         assert "Sound Path" in aw.bscan_view.plot.getAxis("left").labelText
-        assert "Time" in aw.bscan_view.plot.getAxis("right").labelText
+        assert not aw.bscan_view.plot.getAxis("right").isVisible()
+        assert "Time" in aw.ascan_view.plot.getAxis("right").labelText
         assert "Sound Path" in aw.bscan_view.title_label.text()
 
         # Toggle Merged B-Scan OFF -> switches to Single Beam TrueDepth (Depth mm)
