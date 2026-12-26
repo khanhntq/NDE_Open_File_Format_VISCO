@@ -6,7 +6,7 @@ https://github.com/Evident-Industrial/NDE_Open_File_Format
 """
 
 __app_name__ = "OpenNDE Studio"
-__version__ = "1.8.0"
+__version__ = "1.9.0"
 __company__ = "VISCO"
 __company_full__ = "Vietnam Inspection Solutions Co., Ltd. (VISCO)"
 __website__ = "https://visco.com.vn"
