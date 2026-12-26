@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QSplitter, QVBoxLayout, QWidget
@@ -696,12 +698,65 @@ class AnalysisWorkspace(QWidget):
     def set_cscan_mode(self, mode: str) -> None:
         self.cscan_view.set_display_mode(mode)
 
+    def _refresh_sscan_gate_a(self) -> None:
+        """Compute physical (V, W) Gate A start/end curves for every active S-Scan reconstructor."""
+        if not self._reconstructors or self._group is None:
+            self.sscan_view.set_gate_a_curves([])
+            return
+        gate_a = self._active_gate_a()
+        groups = self._dual_groups if len(self._dual_groups) >= 2 else [self._group]
+        curves: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+        for grp_i, recon in zip(groups, self._reconstructors):
+            if not recon.enabled or not recon.beams:
+                continue
+            ds_i = grp_i.primary_ascan_dataset
+            us_dim = ds_i.ultrasound_dimension if ds_i else None
+            if us_dim is None:
+                continue
+            g_use = gate_a if (self._gate_a_custom or grp_i is self._group) else (grp_i.primary_gate or gate_a)
+            vs_s, ws_s, vs_e, ws_e = [], [], [], []
+            for bi, b in enumerate(recon.beams):
+                sign = skew_sign_for_angle(b.skew_angle)
+                v0 = recon.beam_exit_v_mm(bi)
+                ang_r = np.deg2rad(b.refracted_angle)
+                sin_a = float(np.sin(ang_r))
+                cos_a = float(np.cos(ang_r))
+                t_min = recon.us_offset_s + b.ultrasound_offset
+                t_max = t_min + max(1, recon.n_samples - 1) * recon.us_res_s
+                if self._gate_a_custom:
+                    t_s = self._gate_a_start_s
+                    t_len = self._gate_a_len_s
+                else:
+                    t_s = g_use.start_for_beam(bi)
+                    t_len = g_use.length_for_beam(bi)
+                if t_len <= 0.0:
+                    t_s = t_min
+                    t_len = max(0.0, t_max - t_min)
+                t_e = t_s + t_len
+                r_s = max(0.0, 0.5 * b.velocity * max(t_min, min(t_max, t_s)) * 1000.0)
+                r_e = max(r_s, 0.5 * b.velocity * max(t_min, min(t_max, t_e)) * 1000.0)
+                vs_s.append(v0 + sign * r_s * sin_a)
+                ws_s.append(r_s * cos_a)
+                vs_e.append(v0 + sign * r_e * sin_a)
+                ws_e.append(r_e * cos_a)
+            if len(vs_s) >= 2:
+                curves.append(
+                    (
+                        np.asarray(vs_s, dtype=np.float64),
+                        np.asarray(ws_s, dtype=np.float64),
+                        np.asarray(vs_e, dtype=np.float64),
+                        np.asarray(ws_e, dtype=np.float64),
+                    )
+                )
+        self.sscan_view.set_gate_a_curves(curves)
+
     def set_gate_a(self, start_us: float, length_us: float, threshold_pct: float) -> None:
         self._gate_a_custom = True
         self._gate_a_start_s = start_us * 1e-6
         self._gate_a_len_s = length_us * 1e-6
         self._gate_a_thresh = threshold_pct
         self._corrected_v_cursor_mm = None
+        self._refresh_sscan_gate_a()
         self._refresh_cscan(reset_range=self._corrected_cscan)
         self._refresh_slice_views(reset_range=False)
 
@@ -775,12 +830,13 @@ class AnalysisWorkspace(QWidget):
                 overlay,
                 title_text=f"S-SCAN  (Dual-Sided Combined: {skews_str})",
             )
+            self._refresh_sscan_gate_a()
 
             self._refresh_cscan(reset_range=True)
             self._pick_initial_cursor()
             self._refresh_bscan(reset_range=True)
             self._refresh_slice_views(reset_range=True)
-            self._last_sscan_target_range = self._snapshot_sscan_target_range()
+            self._record_sscan_range()
         finally:
             self._syncing_zoom = False
         return (self._gate_a_start_s * 1e6, self._gate_a_len_s * 1e6, self._gate_a_thresh)
@@ -815,12 +871,13 @@ class AnalysisWorkspace(QWidget):
                 group_name=self._group.name,
                 modality_label=self._group.modality_label,
             )
+            self._refresh_sscan_gate_a()
 
             self._refresh_cscan(reset_range=True)
             self._pick_initial_cursor()
             self._refresh_bscan(reset_range=True)
             self._refresh_slice_views(reset_range=True)
-            self._last_sscan_target_range = self._snapshot_sscan_target_range()
+            self._record_sscan_range()
         finally:
             self._syncing_zoom = False
         return (self._gate_a_start_s * 1e6, self._gate_a_len_s * 1e6, self._gate_a_thresh)
@@ -1253,23 +1310,47 @@ class AnalysisWorkspace(QWidget):
                     self._cscan.secondary_coords[min(self._v_idx, len(self._cscan.secondary_coords) - 1)]
                 )
 
+        # Sample exact A-Scan amplitude at the current cursor depth for A% (Gate A) & cursor badge
+        cursor_amp_pct: float | None = None
+        display_ro = ro
+        if ro.has_data and depth_mm.size > 0 and ascan_scaled.size == depth_mm.size:
+            cursor_idx = int(np.argmin(np.abs(depth_mm - cursor_w_mm)))
+            cursor_amp_pct = float(ascan_scaled[cursor_idx])
+            if self._cursor_depth_mm is not None:
+                cursor_tof_us = float(time_us[cursor_idx])
+                cursor_pa_mm = 0.5 * vel * cursor_tof_us * 1e-3
+                cursor_sa_mm = cursor_pa_mm * abs(float(np.sin(np.deg2rad(ang_deg))))
+                cursor_da_mm = float(depth_mm[cursor_idx])
+                display_ro = replace(
+                    ro,
+                    amp_pct=cursor_amp_pct,
+                    da1_mm=cursor_da_mm,
+                    pa1_mm=cursor_pa_mm,
+                    sa1_mm=cursor_sa_mm,
+                    tof_us=cursor_tof_us,
+                    peak_sample_idx=cursor_idx,
+                    is_saturated=(abs(cursor_amp_pct) >= 99.5),
+                )
+            else:
+                cursor_amp_pct = float(ro.amp_pct)
+
         b_scale = self._bscan_to_depth_factor()
         self.cscan_view.set_cursor(scan_mm, sec_val)
         self.bscan_view.set_scan_position_mm(scan_mm)
         self.bscan_view.set_depth_position_mm(cursor_w_mm / b_scale)
-        self.ascan_view.set_depth_position_mm(cursor_w_mm)
+        self.ascan_view.set_depth_position_mm(cursor_w_mm, amp_pct=cursor_amp_pct)
         if self._reconstructors:
             self.sscan_view.set_cursor_vw(v_cursor_mm, cursor_w_mm)
 
         proc = active_group.primary_acquisition_process
-        self.readout_updated.emit(ro, proc.gain_db if proc else None)
+        self.readout_updated.emit(display_ro, proc.gain_db if proc else None)
         mode_tag = f"Dual-Sided ({active_group.name})" if len(self._dual_groups) >= 2 else active_group.name
         self._last_status_kwargs = {
             "idx": self._scan_idx + 1,
             "total": scan_dim.quantity,
             "scan": scan_mm,
-            "amp": ro.amp_pct,
-            "da1": ro.da1_mm,
+            "amp": display_ro.amp_pct,
+            "da1": display_ro.da1_mm,
             "mode": mode_tag,
         }
         self._reemit_status_message()

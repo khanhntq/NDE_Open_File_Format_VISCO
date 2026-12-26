@@ -20,8 +20,12 @@ from opennde_studio.dsp.interpolation import (
 from opennde_studio.i18n import i18n, tr
 from opennde_studio.ui.views.olympus_axis import (
     BOTTOM_AXIS_HEIGHT_PX,
+    CURSOR_HOVER_COLOR,
     LEFT_AXIS_WIDTH_PX,
     OlympusAxisItem,
+    cursor_color,
+    format_cursor_value,
+    make_cursor_badge,
 )
 
 
@@ -97,8 +101,8 @@ class BScanView(QWidget):
             pos=0.0,
             angle=90,
             movable=True,
-            pen=pg.mkPen("#0055BB", width=1.6),
-            hoverPen=pg.mkPen("#D97706", width=2.2),
+            pen=pg.mkPen(cursor_color(True), width=1.6),
+            hoverPen=pg.mkPen(CURSOR_HOVER_COLOR, width=2.2),
         )
         self.scan_cursor.sigPositionChanged.connect(self._on_cursor_dragged)
         self.plot.addItem(self.scan_cursor)
@@ -107,11 +111,16 @@ class BScanView(QWidget):
             pos=0.0,
             angle=0,
             movable=True,
-            pen=pg.mkPen("#0055BB", width=1.1, style=Qt.PenStyle.DashLine),
-            hoverPen=pg.mkPen("#D97706", width=1.8),
+            pen=pg.mkPen(cursor_color(True), width=1.2, style=Qt.PenStyle.DashLine),
+            hoverPen=pg.mkPen(CURSOR_HOVER_COLOR, width=1.8),
         )
         self.depth_cursor.sigPositionChanged.connect(self._on_depth_dragged)
         self.plot.addItem(self.depth_cursor)
+
+        self.scan_badge = make_cursor_badge("scan", anchor=(0.5, 1.0), z_value=25.0)
+        self.depth_badge = make_cursor_badge("ut", anchor=(0.0, 0.5), z_value=25.0)
+        self.plot.addItem(self.scan_badge)
+        self.plot.addItem(self.depth_badge)
 
         self.set_palette(self._palette_name, is_bipolar=False)
         self.plot.plotItem.vb.sigRangeChanged.connect(self._on_view_range_changed)
@@ -130,14 +139,10 @@ class BScanView(QWidget):
         self._bottom_axis.set_olympus_role("scan")
         self.plot.setLabel("left", left_lbl)
         self.plot.setLabel("bottom", scan_lbl)
-        if light:
-            self.plot.setBackground("#FFFFFF")
-            self.scan_cursor.setPen(pg.mkPen("#0055BB", width=1.6))
-            self.depth_cursor.setPen(pg.mkPen("#0055BB", width=1.1, style=Qt.PenStyle.DashLine))
-        else:
-            self.plot.setBackground("#000000")
-            self.scan_cursor.setPen(pg.mkPen("#39D0FF", width=1.6))
-            self.depth_cursor.setPen(pg.mkPen("#39D0FF", width=1.1, style=Qt.PenStyle.DashLine))
+        cur_col = cursor_color(light)
+        self.plot.setBackground("#FFFFFF" if light else "#000000")
+        self.scan_cursor.setPen(pg.mkPen(cur_col, width=1.6))
+        self.depth_cursor.setPen(pg.mkPen(cur_col, width=1.2, style=Qt.PenStyle.DashLine))
 
     def retranslate_ui(self, _lang: str = "") -> None:
         self._apply_theme(light=(not self._is_bipolar and is_light_palette(self._palette_name)))
@@ -324,6 +329,7 @@ class BScanView(QWidget):
             self._updating_image = False
 
     def _on_view_range_changed(self, *_args) -> None:
+        self._position_cursor_badges()
         if not self._video_smooth or self._updating_image or self._prepared_raw is None:
             return
         now = time.monotonic()
@@ -355,17 +361,38 @@ class BScanView(QWidget):
             self._updating_image = False
         if self._video_smooth and self._prepared_raw is not None:
             self._render_for_viewport(use_full_bounds=True)
+        self._position_cursor_badges()
+
+    def _position_cursor_badges(self) -> None:
+        if self._raw_data is None:
+            self.scan_badge.setVisible(False)
+            self.depth_badge.setVisible(False)
+            return
+        vr = self.plot.viewRange()
+        x0, x1 = float(min(vr[0])), float(max(vr[0]))
+        y0, y1 = float(min(vr[1])), float(max(vr[1]))
+        sx = float(self.scan_cursor.value())
+        sy = float(self.depth_cursor.value())
+        # Anchor Scan pill right above bottom edge (invertY: y1 is bottom!); Depth/PA pill flush at left edge
+        self.scan_badge.setText(format_cursor_value(sx, "scan"))
+        self.scan_badge.setPos(float(np.clip(sx, x0, x1)), y1)
+        self.scan_badge.setVisible(True)
+        self.depth_badge.setText(format_cursor_value(sy, "ut"))
+        self.depth_badge.setPos(x0, float(np.clip(sy, y0, y1)))
+        self.depth_badge.setVisible(True)
 
     def set_scan_position_mm(self, scan_mm: float) -> None:
         self.scan_cursor.blockSignals(True)
         self.scan_cursor.setValue(scan_mm)
         self.scan_cursor.blockSignals(False)
+        self._position_cursor_badges()
 
     def set_depth_position_mm(self, depth_mm: float) -> None:
         self.depth_cursor.blockSignals(True)
         self.depth_cursor.setValue(float(depth_mm))
         self.depth_cursor.setVisible(True)
         self.depth_cursor.blockSignals(False)
+        self._position_cursor_badges()
 
     def _emit_index_for_x(self, x_mm: float) -> None:
         if self._scan_coords_mm.size == 0:

@@ -22,8 +22,13 @@ from opennde_studio.dsp.weld_overlay import WeldOverlayGeometry
 from opennde_studio.i18n import i18n, tr
 from opennde_studio.ui.views.olympus_axis import (
     BOTTOM_AXIS_HEIGHT_PX,
+    CURSOR_HOVER_COLOR,
     LEFT_AXIS_WIDTH_PX,
     OlympusAxisItem,
+    cursor_color,
+    format_cursor_value,
+    make_cursor_badge,
+    style_cursor_badge,
 )
 
 _AXIS_KIND_TO_I18N: dict[str, str] = {
@@ -107,20 +112,25 @@ class CScanView(QWidget):
             pos=0.0,
             angle=90,
             movable=True,
-            pen=pg.mkPen("#0055BB", width=1.6),
-            hoverPen=pg.mkPen("#D97706", width=2.2),
+            pen=pg.mkPen(cursor_color(True), width=1.6),
+            hoverPen=pg.mkPen(CURSOR_HOVER_COLOR, width=2.2),
         )
         self.h_line = pg.InfiniteLine(
             pos=55.0,
             angle=0,
             movable=True,
-            pen=pg.mkPen("#0055BB", width=1.4),
-            hoverPen=pg.mkPen("#D97706", width=2.0),
+            pen=pg.mkPen(cursor_color(True), width=1.4),
+            hoverPen=pg.mkPen(CURSOR_HOVER_COLOR, width=2.0),
         )
         self.v_line.sigPositionChanged.connect(self._on_crosshair_moved)
         self.h_line.sigPositionChanged.connect(self._on_crosshair_moved)
         self.plot.addItem(self.v_line)
         self.plot.addItem(self.h_line)
+
+        self.scan_badge = make_cursor_badge("scan", anchor=(0.5, 1.0), z_value=25.0)
+        self.sec_badge = make_cursor_badge("vpa", anchor=(0.0, 0.5), z_value=25.0)
+        self.plot.addItem(self.scan_badge)
+        self.plot.addItem(self.sec_badge)
 
         self._apply_theme(self._palette_name)
         self.plot.plotItem.vb.sigRangeChanged.connect(self._on_view_range_changed)
@@ -146,18 +156,17 @@ class CScanView(QWidget):
         light = is_light_palette(palette_name)
         sec_label = self._secondary_axis_text()
         scan_label = tr("axis.scan_mm")
-        self._left_axis.set_olympus_role(self._secondary_axis_role())
+        sec_role = self._secondary_axis_role()
+        self._left_axis.set_olympus_role(sec_role)
         self._bottom_axis.set_olympus_role("scan")
+        style_cursor_badge(self.sec_badge, sec_role)
+        style_cursor_badge(self.scan_badge, "scan")
         self.plot.setLabel("left", sec_label)
         self.plot.setLabel("bottom", scan_label)
-        if light:
-            self.plot.setBackground("#FFFFFF")
-            self.v_line.setPen(pg.mkPen("#0055BB", width=1.6))
-            self.h_line.setPen(pg.mkPen("#0055BB", width=1.4))
-        else:
-            self.plot.setBackground("#000000")
-            self.v_line.setPen(pg.mkPen("#39D0FF", width=1.6))
-            self.h_line.setPen(pg.mkPen("#39D0FF", width=1.4))
+        cur_col = cursor_color(light)
+        self.plot.setBackground("#FFFFFF" if light else "#000000")
+        self.v_line.setPen(pg.mkPen(cur_col, width=1.6))
+        self.h_line.setPen(pg.mkPen(cur_col, width=1.4))
         self.img_item.setLookupTable(get_lut(palette_name))
         self._rebuild_weld_lines()
 
@@ -412,6 +421,7 @@ class CScanView(QWidget):
             self._updating_image = False
 
     def _on_view_range_changed(self, *_args) -> None:
+        self._position_cursor_badges()
         if not self._video_smooth or self._updating_image or self._prepared_raw is None:
             return
         now = time.monotonic()
@@ -443,6 +453,26 @@ class CScanView(QWidget):
             self._updating_image = False
         if self._video_smooth and self._prepared_raw is not None:
             self._render_for_viewport(use_full_bounds=True)
+        self._position_cursor_badges()
+
+    def _position_cursor_badges(self) -> None:
+        if self._cscan is None:
+            self.scan_badge.setVisible(False)
+            self.sec_badge.setVisible(False)
+            return
+        vr = self.plot.viewRange()
+        x0, x1 = float(min(vr[0])), float(max(vr[0]))
+        y0, y1 = float(min(vr[1])), float(max(vr[1]))
+        sx = float(self.v_line.value())
+        sy = float(self.h_line.value())
+        sec_role = self._secondary_axis_role()
+        # Anchor Scan pill right above bottom edge; VPA/Index pill flush at left edge (C-Scan Y not inverted: y0 is bottom!)
+        self.scan_badge.setText(format_cursor_value(sx, "scan"))
+        self.scan_badge.setPos(float(np.clip(sx, x0, x1)), y0)
+        self.scan_badge.setVisible(True)
+        self.sec_badge.setText(format_cursor_value(sy, sec_role))
+        self.sec_badge.setPos(x0, float(np.clip(sy, y0, y1)))
+        self.sec_badge.setVisible(True)
 
     def set_cursor(self, scan_mm: float, sec_val: float) -> None:
         self.v_line.blockSignals(True)
@@ -451,6 +481,7 @@ class CScanView(QWidget):
         self.h_line.setValue(sec_val)
         self.v_line.blockSignals(False)
         self.h_line.blockSignals(False)
+        self._position_cursor_badges()
 
     def _emit_for_coords(self, x_mm: float, y_val: float) -> None:
         if self._cscan is None:
