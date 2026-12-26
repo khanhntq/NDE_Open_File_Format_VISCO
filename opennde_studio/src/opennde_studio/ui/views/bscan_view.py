@@ -7,7 +7,7 @@ import time
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from opennde_studio.dsp.colormaps import DEFAULT_PALETTE_NAME, get_lut, is_light_palette
 from opennde_studio.dsp.interpolation import (
@@ -18,6 +18,11 @@ from opennde_studio.dsp.interpolation import (
     resample_2d_bicubic,
 )
 from opennde_studio.i18n import i18n, tr
+from opennde_studio.ui.views.olympus_axis import (
+    BOTTOM_AXIS_HEIGHT_PX,
+    LEFT_AXIS_WIDTH_PX,
+    OlympusAxisItem,
+)
 
 
 class BScanView(QWidget):
@@ -57,6 +62,7 @@ class BScanView(QWidget):
         lay.setSpacing(0)
 
         hdr = QWidget()
+        hdr.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         hdr.setStyleSheet("background-color: #101D2E; border-bottom: 1px solid #223854;")
         h_lay = QHBoxLayout(hdr)
         h_lay.setContentsMargins(8, 3, 8, 3)
@@ -69,15 +75,19 @@ class BScanView(QWidget):
         h_lay.addWidget(self.info_label)
         lay.addWidget(hdr)
 
-        self.plot = pg.PlotWidget()
+        self._left_axis = OlympusAxisItem("left", role="ut")
+        self._bottom_axis = OlympusAxisItem("bottom", role="scan")
+        self.plot = pg.PlotWidget(
+            axisItems={"left": self._left_axis, "bottom": self._bottom_axis}
+        )
         self.plot.showGrid(x=True, y=True, alpha=0.18)
         self.plot.invertY(True)
-        self.plot.getAxis("left").setWidth(56)
-        self.plot.getAxis("left").enableAutoSIPrefix(False)
-        self.plot.getAxis("bottom").enableAutoSIPrefix(False)
-        self.plot.showAxis("right", True)
-        self.plot.getAxis("right").setWidth(46)
-        self.plot.getAxis("right").enableAutoSIPrefix(False)
+        self.plot.showAxis("right", False)
+        self.plot.showAxis("top", False)
+        self._left_axis.setWidth(LEFT_AXIS_WIDTH_PX)
+        self._bottom_axis.setHeight(BOTTOM_AXIS_HEIGHT_PX)
+        self.plot.plotItem.layout.setContentsMargins(0, 2, 8, 2)
+        self.plot.getViewBox().setDefaultPadding(0.0)
 
         self.img_item = pg.ImageItem()
         self.plot.addItem(self.img_item)
@@ -104,31 +114,16 @@ class BScanView(QWidget):
 
     def _apply_theme(self, light: bool) -> None:
         left_lbl = self._left_axis_label()
-        time_lbl = tr("axis.time_us")
         scan_lbl = tr("axis.scan_mm")
+        self._left_axis.set_olympus_role("ut")
+        self._bottom_axis.set_olympus_role("scan")
+        self.plot.setLabel("left", left_lbl)
+        self.plot.setLabel("bottom", scan_lbl)
         if light:
             self.plot.setBackground("#FFFFFF")
-            self.plot.setLabel("left", left_lbl, color="#1B5E20")
-            self.plot.setLabel("right", time_lbl, color="#334155")
-            self.plot.setLabel("bottom", scan_lbl, color="#4A148C")
-            self.plot.getAxis("left").setPen(pg.mkPen("#2E7D32"))
-            self.plot.getAxis("right").setPen(pg.mkPen("#64748B"))
-            self.plot.getAxis("bottom").setPen(pg.mkPen("#5E35B1"))
-            self.plot.getAxis("left").setTextPen("#1E293B")
-            self.plot.getAxis("right").setTextPen("#334155")
-            self.plot.getAxis("bottom").setTextPen("#1E293B")
             self.scan_cursor.setPen(pg.mkPen("#0055BB", width=1.6))
         else:
             self.plot.setBackground("#000000")
-            self.plot.setLabel("left", left_lbl, color="#9CE67E")
-            self.plot.setLabel("right", time_lbl, color="#9BB5D2")
-            self.plot.setLabel("bottom", scan_lbl, color="#B9A0F8")
-            self.plot.getAxis("left").setPen(pg.mkPen("#3DB85C"))
-            self.plot.getAxis("right").setPen(pg.mkPen("#5D7B9B"))
-            self.plot.getAxis("bottom").setPen(pg.mkPen("#8C6EE6"))
-            self.plot.getAxis("left").setTextPen("#A8E6B8")
-            self.plot.getAxis("right").setTextPen("#9BB5D2")
-            self.plot.getAxis("bottom").setTextPen("#C9B8F8")
             self.scan_cursor.setPen(pg.mkPen("#39D0FF", width=1.6))
 
     def retranslate_ui(self, _lang: str = "") -> None:
@@ -211,12 +206,7 @@ class BScanView(QWidget):
         self._y_axis_kind = y_axis_kind
         self._us_per_mm = float(us_per_mm)
         self._angle_deg = angle_deg
-
-        if self._us_per_mm > 0.0:
-            self.plot.showAxis("right", True)
-            self.plot.getAxis("right").setScale(self._us_per_mm)
-        else:
-            self.plot.showAxis("right", False)
+        self.plot.showAxis("right", False)
 
         self.set_palette(palette_name, is_bipolar=is_bipolar)
         self._refresh_header()

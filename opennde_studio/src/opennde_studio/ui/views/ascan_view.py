@@ -9,10 +9,16 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from opennde_studio.dsp.colormaps import DEFAULT_PALETTE_NAME, is_light_palette
 from opennde_studio.i18n import i18n, tr
+from opennde_studio.ui.views.olympus_axis import (
+    BOTTOM_AXIS_HEIGHT_PX,
+    LEFT_AXIS_WIDTH_PX,
+    RIGHT_AXIS_WIDTH_PX,
+    OlympusAxisItem,
+)
 
 
 class AScanView(QWidget):
@@ -36,6 +42,7 @@ class AScanView(QWidget):
         lay.setSpacing(0)
 
         hdr = QWidget()
+        hdr.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         hdr.setStyleSheet("background-color: #101D2E; border-bottom: 1px solid #223854;")
         h_lay = QHBoxLayout(hdr)
         h_lay.setContentsMargins(8, 3, 8, 3)
@@ -48,15 +55,25 @@ class AScanView(QWidget):
         h_lay.addWidget(self.info_label)
         lay.addWidget(hdr)
 
-        self.plot = pg.PlotWidget()
+        self._left_axis = OlympusAxisItem("left", role="ut")
+        self._right_axis = OlympusAxisItem("right", role="time")
+        self._bottom_axis = OlympusAxisItem("bottom", role="amplitude")
+        self.plot = pg.PlotWidget(
+            axisItems={
+                "left": self._left_axis,
+                "right": self._right_axis,
+                "bottom": self._bottom_axis,
+            }
+        )
         self.plot.showGrid(x=True, y=True, alpha=0.20)
         self.plot.invertY(True)
-        self.plot.getAxis("left").setWidth(56)
-        self.plot.getAxis("left").enableAutoSIPrefix(False)
-        self.plot.getAxis("bottom").enableAutoSIPrefix(False)
         self.plot.showAxis("right", True)
-        self.plot.getAxis("right").setWidth(46)
-        self.plot.getAxis("right").enableAutoSIPrefix(False)
+        self.plot.showAxis("top", False)
+        self._left_axis.setWidth(LEFT_AXIS_WIDTH_PX)
+        self._right_axis.setWidth(RIGHT_AXIS_WIDTH_PX)
+        self._bottom_axis.setHeight(BOTTOM_AXIS_HEIGHT_PX)
+        self.plot.plotItem.layout.setContentsMargins(0, 2, 4, 2)
+        self.plot.getViewBox().setDefaultPadding(0.0)
 
         # Gate A shaded horizontal depth band + vertical threshold bar
         self.gate_a_region = pg.LinearRegionItem(
@@ -100,17 +117,14 @@ class AScanView(QWidget):
         depth_lbl = tr("axis.depth_mm")
         time_lbl = tr("axis.time_us")
         amp_lbl = tr("axis.amp_pct")
+        self._left_axis.set_olympus_role("ut")
+        self._right_axis.set_olympus_role("time")
+        self._bottom_axis.set_olympus_role("amplitude")
+        self.plot.setLabel("left", depth_lbl)
+        self.plot.setLabel("right", time_lbl)
+        self.plot.setLabel("bottom", amp_lbl)
         if light:
             self.plot.setBackground("#FFFFFF")
-            self.plot.setLabel("left", depth_lbl, color="#1B5E20")
-            self.plot.setLabel("right", time_lbl, color="#334155")
-            self.plot.setLabel("bottom", amp_lbl, color="#4A148C")
-            self.plot.getAxis("left").setPen(pg.mkPen("#2E7D32"))
-            self.plot.getAxis("right").setPen(pg.mkPen("#64748B"))
-            self.plot.getAxis("bottom").setPen(pg.mkPen("#5E35B1"))
-            self.plot.getAxis("left").setTextPen("#1E293B")
-            self.plot.getAxis("right").setTextPen("#334155")
-            self.plot.getAxis("bottom").setTextPen("#1E293B")
             self.curve.setPen(pg.mkPen("#1D4ED8", width=1.4))
             self.gate_a_line.setPen(pg.mkPen("#DC2626", width=2.2))
             self.gate_b_line.setPen(pg.mkPen("#15803D", width=1.8, style=Qt.PenStyle.DashLine))
@@ -122,16 +136,7 @@ class AScanView(QWidget):
             self.peak_label.border = pg.mkPen("#FCA5A5", width=1.0)
         else:
             self.plot.setBackground("#000000")
-            self.plot.setLabel("left", depth_lbl, color="#9CE67E")
-            self.plot.setLabel("right", time_lbl, color="#9BB5D2")
-            self.plot.setLabel("bottom", amp_lbl, color="#B9A0F8")
-            self.plot.getAxis("left").setPen(pg.mkPen("#3DB85C"))
-            self.plot.getAxis("right").setPen(pg.mkPen("#5D7B9B"))
-            self.plot.getAxis("bottom").setPen(pg.mkPen("#8C6EE6"))
-            self.plot.getAxis("left").setTextPen("#A8E6B8")
-            self.plot.getAxis("right").setTextPen("#9BB5D2")
-            self.plot.getAxis("bottom").setTextPen("#C9B8F8")
-            self.curve.setPen(pg.mkPen("#4CC3FF", width=1.4))
+            self.curve.setPen(pg.mkPen("#E6EA7E", width=1.4))
             self.gate_a_line.setPen(pg.mkPen("#FF4B4B", width=2.2))
             self.gate_b_line.setPen(pg.mkPen("#2ECC71", width=1.8, style=Qt.PenStyle.DashLine))
             self.gate_a_region.setBrush(pg.mkBrush(255, 75, 75, 28))

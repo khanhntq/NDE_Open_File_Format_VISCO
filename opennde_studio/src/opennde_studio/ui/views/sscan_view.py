@@ -7,7 +7,7 @@ import time
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from opennde_studio.dsp.colormaps import DEFAULT_PALETTE_NAME, get_lut, is_light_palette
 from opennde_studio.dsp.interpolation import (
@@ -25,6 +25,11 @@ from opennde_studio.dsp.sscan_reconstruct import (
 )
 from opennde_studio.dsp.weld_overlay import WeldOverlayGeometry
 from opennde_studio.i18n import i18n, tr
+from opennde_studio.ui.views.olympus_axis import (
+    BOTTOM_AXIS_HEIGHT_PX,
+    LEFT_AXIS_WIDTH_PX,
+    OlympusAxisItem,
+)
 
 
 class SScanView(QWidget):
@@ -65,6 +70,7 @@ class SScanView(QWidget):
         lay.setSpacing(0)
 
         hdr = QWidget()
+        hdr.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         hdr.setStyleSheet("background-color: #101D2E; border-bottom: 1px solid #223854;")
         h_lay = QHBoxLayout(hdr)
         h_lay.setContentsMargins(8, 3, 8, 3)
@@ -77,13 +83,20 @@ class SScanView(QWidget):
         h_lay.addWidget(self.info_label)
         lay.addWidget(hdr)
 
-        self.plot = pg.PlotWidget()
+        self._left_axis = OlympusAxisItem("left", role="ut")
+        self._bottom_axis = OlympusAxisItem("bottom", role="index")
+        self.plot = pg.PlotWidget(
+            axisItems={"left": self._left_axis, "bottom": self._bottom_axis}
+        )
         self.plot.showGrid(x=True, y=True, alpha=0.18)
         self.plot.invertY(True)
         self.plot.setAspectLocked(True, ratio=1.0)
-        self.plot.getAxis("left").setWidth(56)
-        self.plot.getAxis("left").enableAutoSIPrefix(False)
-        self.plot.getAxis("bottom").enableAutoSIPrefix(False)
+        self.plot.showAxis("right", False)
+        self.plot.showAxis("top", False)
+        self._left_axis.setWidth(LEFT_AXIS_WIDTH_PX)
+        self._bottom_axis.setHeight(BOTTOM_AXIS_HEIGHT_PX)
+        self.plot.plotItem.layout.setContentsMargins(0, 2, 8, 2)
+        self.plot.getViewBox().setDefaultPadding(0.0)
 
         self.img_item = pg.ImageItem()
         self.img_item.setZValue(0)
@@ -105,22 +118,14 @@ class SScanView(QWidget):
         light = is_light_palette(palette_name)
         w_lbl = tr("axis.depth_w_mm")
         v_lbl = tr("axis.index_v_weld")
+        self._left_axis.set_olympus_role("ut")
+        self._bottom_axis.set_olympus_role("index")
+        self.plot.setLabel("left", w_lbl)
+        self.plot.setLabel("bottom", v_lbl)
         if light:
             self.plot.setBackground("#FFFFFF")
-            self.plot.setLabel("left", w_lbl, color="#1B5E20")
-            self.plot.setLabel("bottom", v_lbl, color="#4A148C")
-            self.plot.getAxis("left").setPen(pg.mkPen("#2E7D32"))
-            self.plot.getAxis("bottom").setPen(pg.mkPen("#5E35B1"))
-            self.plot.getAxis("left").setTextPen("#1E293B")
-            self.plot.getAxis("bottom").setTextPen("#1E293B")
         else:
             self.plot.setBackground("#000000")
-            self.plot.setLabel("left", w_lbl, color="#9CE67E")
-            self.plot.setLabel("bottom", v_lbl, color="#B9A0F8")
-            self.plot.getAxis("left").setPen(pg.mkPen("#3DB85C"))
-            self.plot.getAxis("bottom").setPen(pg.mkPen("#8C6EE6"))
-            self.plot.getAxis("left").setTextPen("#A8E6B8")
-            self.plot.getAxis("bottom").setTextPen("#C9B8F8")
         self.img_item.setLookupTable(get_lut(palette_name))
         self._update_nan_mask_item()
 

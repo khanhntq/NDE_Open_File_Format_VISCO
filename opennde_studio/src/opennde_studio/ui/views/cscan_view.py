@@ -7,7 +7,7 @@ import time
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from opennde_studio.dsp.colormaps import DEFAULT_PALETTE_NAME, get_lut, is_light_palette
 from opennde_studio.dsp.gates import CScanResult
@@ -20,6 +20,11 @@ from opennde_studio.dsp.interpolation import (
 )
 from opennde_studio.dsp.weld_overlay import WeldOverlayGeometry
 from opennde_studio.i18n import i18n, tr
+from opennde_studio.ui.views.olympus_axis import (
+    BOTTOM_AXIS_HEIGHT_PX,
+    LEFT_AXIS_WIDTH_PX,
+    OlympusAxisItem,
+)
 
 _AXIS_KIND_TO_I18N: dict[str, str] = {
     "angle": "axis.beam_angle",
@@ -68,6 +73,7 @@ class CScanView(QWidget):
         lay.setSpacing(0)
 
         hdr = QWidget()
+        hdr.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         hdr.setStyleSheet("background-color: #101D2E; border-bottom: 1px solid #223854;")
         h_lay = QHBoxLayout(hdr)
         h_lay.setContentsMargins(8, 3, 8, 3)
@@ -80,11 +86,18 @@ class CScanView(QWidget):
         h_lay.addWidget(self.info_label)
         lay.addWidget(hdr)
 
-        self.plot = pg.PlotWidget()
+        self._left_axis = OlympusAxisItem("left", role="vpa")
+        self._bottom_axis = OlympusAxisItem("bottom", role="scan")
+        self.plot = pg.PlotWidget(
+            axisItems={"left": self._left_axis, "bottom": self._bottom_axis}
+        )
         self.plot.showGrid(x=True, y=True, alpha=0.18)
-        self.plot.getAxis("left").setWidth(56)
-        self.plot.getAxis("left").enableAutoSIPrefix(False)
-        self.plot.getAxis("bottom").enableAutoSIPrefix(False)
+        self.plot.showAxis("right", False)
+        self.plot.showAxis("top", False)
+        self._left_axis.setWidth(LEFT_AXIS_WIDTH_PX)
+        self._bottom_axis.setHeight(BOTTOM_AXIS_HEIGHT_PX)
+        self.plot.plotItem.layout.setContentsMargins(0, 2, 8, 2)
+        self.plot.getViewBox().setDefaultPadding(0.0)
 
         self.img_item = pg.ImageItem()
         self.img_item.setLevels((0.0, 100.0))
@@ -120,28 +133,29 @@ class CScanView(QWidget):
         key = _AXIS_KIND_TO_I18N.get(self._cscan.secondary_axis_kind)
         return tr(key) if key else self._cscan.secondary_label
 
+    def _secondary_axis_role(self) -> str:
+        if self._cscan is not None and self._cscan.secondary_axis_kind in (
+            "v_mm",
+            "corrected_v_mm",
+            "u_mm",
+        ):
+            return "index"
+        return "vpa"
+
     def _apply_theme(self, palette_name: str) -> None:
         light = is_light_palette(palette_name)
         sec_label = self._secondary_axis_text()
         scan_label = tr("axis.scan_mm")
+        self._left_axis.set_olympus_role(self._secondary_axis_role())
+        self._bottom_axis.set_olympus_role("scan")
+        self.plot.setLabel("left", sec_label)
+        self.plot.setLabel("bottom", scan_label)
         if light:
             self.plot.setBackground("#FFFFFF")
-            self.plot.setLabel("left", sec_label, color="#1B5E20")
-            self.plot.setLabel("bottom", scan_label, color="#4A148C")
-            self.plot.getAxis("left").setPen(pg.mkPen("#2E7D32"))
-            self.plot.getAxis("bottom").setPen(pg.mkPen("#5E35B1"))
-            self.plot.getAxis("left").setTextPen("#1E293B")
-            self.plot.getAxis("bottom").setTextPen("#1E293B")
             self.v_line.setPen(pg.mkPen("#0055BB", width=1.6))
             self.h_line.setPen(pg.mkPen("#0055BB", width=1.4))
         else:
             self.plot.setBackground("#000000")
-            self.plot.setLabel("left", sec_label, color="#9CE67E")
-            self.plot.setLabel("bottom", scan_label, color="#B9A0F8")
-            self.plot.getAxis("left").setPen(pg.mkPen("#3DB85C"))
-            self.plot.getAxis("bottom").setPen(pg.mkPen("#8C6EE6"))
-            self.plot.getAxis("left").setTextPen("#A8E6B8")
-            self.plot.getAxis("bottom").setTextPen("#C9B8F8")
             self.v_line.setPen(pg.mkPen("#39D0FF", width=1.6))
             self.h_line.setPen(pg.mkPen("#39D0FF", width=1.4))
         self.img_item.setLookupTable(get_lut(palette_name))

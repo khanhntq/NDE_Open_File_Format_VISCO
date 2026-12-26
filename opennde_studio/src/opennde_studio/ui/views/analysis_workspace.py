@@ -79,15 +79,20 @@ class AnalysisWorkspace(QWidget):
         self.bscan_view = BScanView()
         self.ascan_view = AScanView()
 
+        for view in (self.cscan_view, self.sscan_view, self.bscan_view, self.ascan_view):
+            view.setMinimumWidth(180)
+
         # OmniPC 4-Pane Layout:
         #   Top-Left: C-Scan    | Top-Right: S-Scan
         #   Bot-Left: B-Scan    | Bot-Right: A-Scan (Vertical: Y=Depth/Time, X=Amplitude %)
         self.top_split = QSplitter(Qt.Orientation.Horizontal)
+        self.top_split.setChildrenCollapsible(False)
         self.top_split.addWidget(self.cscan_view)
         self.top_split.addWidget(self.sscan_view)
         self.top_split.setSizes([620, 440])
 
         self.bot_split = QSplitter(Qt.Orientation.Horizontal)
+        self.bot_split.setChildrenCollapsible(False)
         self.bot_split.addWidget(self.bscan_view)
         self.bot_split.addWidget(self.ascan_view)
         self.bot_split.setSizes([620, 440])
@@ -106,6 +111,28 @@ class AnalysisWorkspace(QWidget):
         self.cscan_view.cursor_selected.connect(self._on_cscan_cursor)
         self.bscan_view.scan_index_selected.connect(self._on_scan_selected)
         self.sscan_view.beam_clicked.connect(self._on_beam_selected)
+
+    def _sync_splitter_columns(self) -> None:
+        if self._syncing_splitters:
+            return
+        sizes = self.top_split.sizes()
+        if sum(sizes) <= 0:
+            return
+        if self.bot_split.sizes() == sizes:
+            return
+        self._syncing_splitters = True
+        try:
+            self.bot_split.setSizes(sizes)
+        finally:
+            self._syncing_splitters = False
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        self._sync_splitter_columns()
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        self._sync_splitter_columns()
 
     def _on_top_splitter_moved(self, _pos: int, _index: int) -> None:
         if self._syncing_splitters or not self.bot_split.isVisible():
