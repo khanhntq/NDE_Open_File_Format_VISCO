@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
@@ -23,6 +23,8 @@ from opennde_studio.ui.views.olympus_axis import (
 
 class AScanView(QWidget):
     """Vertical OmniPC A-Scan waveform plot with Depth (left) / Time (right) Y-axes, Amplitude X-axis & Peak Text Label."""
+
+    depth_selected = Signal(float)  # TrueDepth (mm)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -95,6 +97,19 @@ class AScanView(QWidget):
         self.gate_a_line = self.plot.plot(pen=pg.mkPen("#DC2626", width=2.2))
         self.gate_b_line = self.plot.plot(pen=pg.mkPen("#16A34A", width=1.8, style=Qt.PenStyle.DashLine))
 
+        # Synchronized horizontal TrueDepth cursor line
+        self.depth_cursor = pg.InfiniteLine(
+            pos=0.0,
+            angle=0,
+            movable=True,
+            pen=pg.mkPen("#0055BB", width=1.1, style=Qt.PenStyle.DashLine),
+            hoverPen=pg.mkPen("#D97706", width=1.8),
+        )
+        self.depth_cursor.setZValue(15)
+        self.depth_cursor.setVisible(False)
+        self.depth_cursor.sigPositionChanged.connect(self._on_depth_dragged)
+        self.plot.addItem(self.depth_cursor)
+
         # Peak dot & adjacent amplitude text readout
         self.peak_marker = pg.ScatterPlotItem(
             size=8,
@@ -112,6 +127,7 @@ class AScanView(QWidget):
         self.plot.addItem(self.peak_label)
 
         self._apply_theme(self._palette_name)
+        self.plot.scene().sigMouseClicked.connect(self._on_mouse_clicked)
         lay.addWidget(self.plot)
 
     def _apply_theme(self, palette_name: str) -> None:
@@ -131,6 +147,7 @@ class AScanView(QWidget):
             self.gate_a_line.setPen(pg.mkPen("#DC2626", width=2.2))
             self.gate_b_line.setPen(pg.mkPen("#15803D", width=1.8, style=Qt.PenStyle.DashLine))
             self.gate_a_region.setBrush(pg.mkBrush(220, 38, 38, 20))
+            self.depth_cursor.setPen(pg.mkPen("#0055BB", width=1.1, style=Qt.PenStyle.DashLine))
             self.peak_marker.setBrush(pg.mkBrush("#DC2626"))
             self.peak_marker.setPen(pg.mkPen("#FFFFFF", width=1.2))
             self.peak_label.setColor("#B91C1C")
@@ -142,12 +159,30 @@ class AScanView(QWidget):
             self.gate_a_line.setPen(pg.mkPen("#FF4B4B", width=2.2))
             self.gate_b_line.setPen(pg.mkPen("#2ECC71", width=1.8, style=Qt.PenStyle.DashLine))
             self.gate_a_region.setBrush(pg.mkBrush(255, 75, 75, 28))
+            self.depth_cursor.setPen(pg.mkPen("#39D0FF", width=1.1, style=Qt.PenStyle.DashLine))
             self.peak_marker.setBrush(pg.mkBrush("#FF3B3B"))
             self.peak_marker.setPen(pg.mkPen("#FFFFFF", width=1.2))
             self.peak_label.setColor("#FFE033")
             self.peak_label.fill = pg.mkBrush(12, 22, 36, 215)
             self.peak_label.border = pg.mkPen("#FF5252", width=1.0)
         self.peak_label.update()
+
+    def set_depth_position_mm(self, depth_mm: float) -> None:
+        self.depth_cursor.blockSignals(True)
+        self.depth_cursor.setValue(float(depth_mm))
+        self.depth_cursor.setVisible(True)
+        self.depth_cursor.blockSignals(False)
+
+    def _on_depth_dragged(self) -> None:
+        self.depth_selected.emit(float(self.depth_cursor.value()))
+
+    def _on_mouse_clicked(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        if not self.plot.sceneBoundingRect().contains(event.scenePos()):
+            return
+        pt = self.plot.plotItem.vb.mapSceneToView(event.scenePos())
+        self.depth_selected.emit(float(pt.y()))
 
     def retranslate_ui(self, _lang: str = "") -> None:
         self._apply_theme(self._palette_name)

@@ -53,6 +53,7 @@ class AnalysisWorkspace(QWidget):
         self._bscan_y_axis_kind = "depth_mm"
         self._corrected_cscan = False
         self._corrected_v_cursor_mm: float | None = None
+        self._cursor_depth_mm: float | None = None
         self._palette_name = DEFAULT_PALETTE_NAME
         self._gate_a_start_s = 8.0e-6
         self._gate_a_len_s = 20.0e-6
@@ -63,6 +64,7 @@ class AnalysisWorkspace(QWidget):
         self._syncing_splitters = False
         self._syncing_zoom = False
         self._last_sscan_target_range: tuple[tuple[float, float], tuple[float, float]] | None = None
+        self._last_sscan_view_range: tuple[tuple[float, float], tuple[float, float]] | None = None
         self._last_status_kwargs: dict[str, object] | None = None
 
         self._build_ui()
@@ -110,7 +112,10 @@ class AnalysisWorkspace(QWidget):
 
         self.cscan_view.cursor_selected.connect(self._on_cscan_cursor)
         self.bscan_view.scan_index_selected.connect(self._on_scan_selected)
+        self.bscan_view.depth_selected.connect(self._on_bscan_depth_selected)
         self.sscan_view.beam_clicked.connect(self._on_beam_selected)
+        self.sscan_view.point_clicked.connect(self._on_sscan_point_clicked)
+        self.ascan_view.depth_selected.connect(self._on_ascan_depth_selected)
 
     def _sync_splitter_columns(self) -> None:
         if self._syncing_splitters:
@@ -127,12 +132,20 @@ class AnalysisWorkspace(QWidget):
             self._syncing_splitters = False
 
     def showEvent(self, event) -> None:  # type: ignore[override]
-        super().showEvent(event)
-        self._sync_splitter_columns()
+        self._syncing_zoom = True
+        try:
+            super().showEvent(event)
+            self._sync_splitter_columns()
+        finally:
+            self._syncing_zoom = False
 
     def resizeEvent(self, event) -> None:  # type: ignore[override]
-        super().resizeEvent(event)
-        self._sync_splitter_columns()
+        self._syncing_zoom = True
+        try:
+            super().resizeEvent(event)
+            self._sync_splitter_columns()
+        finally:
+            self._syncing_zoom = False
 
     def _on_top_splitter_moved(self, _pos: int, _index: int) -> None:
         if self._syncing_splitters or not self.bot_split.isVisible():
@@ -175,6 +188,14 @@ class AnalysisWorkspace(QWidget):
         vr = self.sscan_view.plot.viewRange()
         return ((float(vr[0][0]), float(vr[0][1])), (float(vr[1][0]), float(vr[1][1])))
 
+    def _snapshot_sscan_view_range(self) -> tuple[tuple[float, float], tuple[float, float]]:
+        vr = self.sscan_view.plot.viewRange()
+        return ((float(vr[0][0]), float(vr[0][1])), (float(vr[1][0]), float(vr[1][1])))
+
+    def _record_sscan_range(self) -> None:
+        self._last_sscan_target_range = self._snapshot_sscan_target_range()
+        self._last_sscan_view_range = self._snapshot_sscan_view_range()
+
     @staticmethod
     def _sscan_target_matches(
         a: tuple[tuple[float, float], tuple[float, float]],
@@ -197,7 +218,7 @@ class AnalysisWorkspace(QWidget):
             self.bscan_view.reset_zoom()
             self.sscan_view.reset_zoom()
             self.ascan_view.reset_zoom()
-            self._last_sscan_target_range = self._snapshot_sscan_target_range()
+            self._record_sscan_range()
         finally:
             self._syncing_zoom = False
 
@@ -217,17 +238,32 @@ class AnalysisWorkspace(QWidget):
         if self._syncing_zoom or not self._reconstructors or self._cscan is None:
             return
         kind = self._cscan.secondary_axis_kind
+        scale = self._bscan_to_depth_factor()
         if kind in ("v_mm", "corrected_v_mm"):
             # Linear PAUT or Volume-Corrected C-Scan: C-Scan Y (Index V mm) maps 1:1 to S-Scan X (Index V mm)
+            # AND frames the overlapping TrueDepth W band on S-Scan, B-Scan, and A-Scan.
             v_lo, v_hi = float(min(y_range)), float(max(y_range))
             if v_hi - v_lo <= 1e-6:
                 return
+            w_bounds = self._sscan_w_bounds_for_v_band(v_lo, v_hi)
+            need_slice_refresh = False
             self._syncing_zoom = True
             try:
                 self.sscan_view.plot.setXRange(v_lo, v_hi, padding=0.0)
-                self._last_sscan_target_range = self._snapshot_sscan_target_range()
+                if w_bounds is not None:
+                    sync_w0 = max(0.0, w_bounds[0])
+                    sync_w1 = max(sync_w0 + 0.5, w_bounds[1])
+                    self.sscan_view.plot.setYRange(sync_w0, sync_w1, padding=0.0)
+                    self.bscan_view.plot.setYRange(sync_w0 / scale, sync_w1 / scale, padding=0.0)
+                    self.ascan_view.plot.setYRange(sync_w0, sync_w1, padding=0.0)
+                self._record_sscan_range()
+                svx0, svx1 = self._last_sscan_view_range[0]
+                swy0, swy1 = self._last_sscan_view_range[1]
+                need_slice_refresh = self._maybe_sync_beam_from_sscan_box(svx0, svx1, swy0, swy1)
             finally:
                 self._syncing_zoom = False
+            if need_slice_refresh:
+                self._refresh_slice_views(reset_range=False)
             return
         if kind != "angle":
             return
@@ -238,16 +274,19 @@ class AnalysisWorkspace(QWidget):
         v_lo, v_hi, w_lo, w_hi = bounds
         sync_w0 = max(0.0, w_lo)
         sync_w1 = max(sync_w0 + 0.5, w_hi)
+        need_slice_refresh = self._maybe_sync_beam_to_angle_band(ang_lo, ang_hi)
         scale = self._bscan_to_depth_factor()
         self._syncing_zoom = True
         try:
             self.sscan_view.plot.setXRange(v_lo, v_hi, padding=0.0)
             self.sscan_view.plot.setYRange(sync_w0, sync_w1, padding=0.0)
-            self._last_sscan_target_range = self._snapshot_sscan_target_range()
+            self._record_sscan_range()
             self.bscan_view.plot.setYRange(sync_w0 / scale, sync_w1 / scale, padding=0.0)
             self.ascan_view.plot.setYRange(sync_w0, sync_w1, padding=0.0)
         finally:
             self._syncing_zoom = False
+        if need_slice_refresh:
+            self._refresh_slice_views(reset_range=False)
 
     def _bscan_to_depth_factor(self) -> float:
         """Conversion factor mapping B-Scan Y coordinates to active-beam TrueDepth W (mm)."""
@@ -283,47 +322,51 @@ class AnalysisWorkspace(QWidget):
         self._syncing_zoom = True
         try:
             self.ascan_view.plot.setYRange(w0, w1, padding=0.0)
+            # Center aspect-locked S-Scan X on the active beam segment inside [w0, w1]
+            # so the indication stays dead-center instead of drifting to the fan midpoint.
+            v_bounds = self._sscan_v_bounds_for_depth_band(w0, w1, single_beam_only=True)
+            if v_bounds is not None:
+                self.sscan_view.plot.setXRange(v_bounds[0], v_bounds[1], padding=0.0)
             self.sscan_view.plot.setYRange(w0, w1, padding=0.0)
-            self._last_sscan_target_range = self._snapshot_sscan_target_range()
+            self._record_sscan_range()
             self._sync_cscan_y_from_sscan_view()
-        finally:
-            self._syncing_zoom = False
-
-    def showEvent(self, event) -> None:
-        self._syncing_zoom = True
-        try:
-            super().showEvent(event)
-        finally:
-            self._syncing_zoom = False
-
-    def resizeEvent(self, event) -> None:
-        self._syncing_zoom = True
-        try:
-            super().resizeEvent(event)
         finally:
             self._syncing_zoom = False
 
     def _on_sscan_zoomed(self, _vb, ranges: list[list[float]]) -> None:
         if self._syncing_zoom or not self.isVisible() or len(ranges) < 2:
             return
+        cur_view = (
+            (float(min(ranges[0])), float(max(ranges[0]))),
+            (float(min(ranges[1])), float(max(ranges[1]))),
+        )
         cur_target = self._snapshot_sscan_target_range()
-        if self._sscan_target_matches(cur_target, self._last_sscan_target_range):
+        if (
+            self._sscan_target_matches(cur_view, self._last_sscan_view_range)
+            and self._sscan_target_matches(cur_target, self._last_sscan_target_range)
+        ):
             return
         self._last_sscan_target_range = cur_target
-        y0, y1 = float(min(cur_target[1])), float(max(cur_target[1]))
-        if y1 - y0 <= 1e-6:
+        self._last_sscan_view_range = cur_view
+        vx0, vx1 = cur_view[0]
+        wy0, wy1 = cur_view[1]
+        if wy1 - wy0 <= 1e-6:
             return
         # Clamp synced B-Scan & A-Scan depth to physical >= 0 mm (avoid negative air padding from 1:1 aspect lock)
-        sync_y0 = max(0.0, y0)
-        sync_y1 = max(sync_y0 + 0.5, y1)
+        sync_y0 = max(0.0, wy0)
+        sync_y1 = max(sync_y0 + 0.5, wy1)
         scale = self._bscan_to_depth_factor()
+        need_slice_refresh = False
         self._syncing_zoom = True
         try:
             self.bscan_view.plot.setYRange(sync_y0 / scale, sync_y1 / scale, padding=0.0)
             self.ascan_view.plot.setYRange(sync_y0, sync_y1, padding=0.0)
-            self._sync_cscan_y_from_sscan_view()
+            self._sync_cscan_y_from_sscan_box(vx0, vx1, wy0, wy1)
+            need_slice_refresh = self._maybe_sync_beam_from_sscan_box(vx0, vx1, wy0, wy1)
         finally:
             self._syncing_zoom = False
+        if need_slice_refresh:
+            self._refresh_slice_views(reset_range=False)
 
     def _on_ascan_y_zoomed(self, _vb, y_range: tuple[float, float]) -> None:
         if self._syncing_zoom:
@@ -335,11 +378,90 @@ class AnalysisWorkspace(QWidget):
         self._syncing_zoom = True
         try:
             self.bscan_view.plot.setYRange(y0 / scale, y1 / scale, padding=0.0)
+            v_bounds = self._sscan_v_bounds_for_depth_band(y0, y1, single_beam_only=True)
+            if v_bounds is not None:
+                self.sscan_view.plot.setXRange(v_bounds[0], v_bounds[1], padding=0.0)
             self.sscan_view.plot.setYRange(y0, y1, padding=0.0)
-            self._last_sscan_target_range = self._snapshot_sscan_target_range()
+            self._record_sscan_range()
             self._sync_cscan_y_from_sscan_view()
         finally:
             self._syncing_zoom = False
+
+    @staticmethod
+    def _sample_beam_vw(
+        recon: SScanReconstructor, beam_idx: int, n_pts: int = 20
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Sample (Index V mm, TrueDepth W mm) along a beam ray within its recorded ultrasound range."""
+        b = recon.beams[beam_idx]
+        sign = skew_sign_for_angle(b.skew_angle)
+        v0 = recon.beam_exit_v_mm(beam_idx)
+        ang_r = np.deg2rad(b.refracted_angle)
+        t_min = recon.us_offset_s + b.ultrasound_offset
+        t_max = t_min + max(1, recon.n_samples - 1) * recon.us_res_s
+        r_min = max(0.0, 0.5 * b.velocity * t_min * 1000.0)
+        r_max = max(r_min + 0.5, 0.5 * b.velocity * t_max * 1000.0)
+        rs = np.linspace(r_min, r_max, n_pts)
+        vs = v0 + sign * rs * float(np.sin(ang_r))
+        ws = rs * float(np.cos(ang_r))
+        return vs, ws
+
+    def _sscan_v_bounds_for_depth_band(
+        self, w_lo: float, w_hi: float, *, single_beam_only: bool = False
+    ) -> tuple[float, float] | None:
+        """Compute Index V (mm) extent covering the active beam (or all beams) inside TrueDepth [w_lo, w_hi]."""
+        v_pts: list[float] = []
+        for recon in self._reconstructors:
+            if not recon.enabled or not recon.beams:
+                continue
+            indices = (
+                [int(np.clip(self._beam_idx, 0, len(recon.beams) - 1))]
+                if single_beam_only
+                else range(len(recon.beams))
+            )
+            for bi in indices:
+                b = recon.beams[bi]
+                sign = skew_sign_for_angle(b.skew_angle)
+                v0 = recon.beam_exit_v_mm(bi)
+                ang_r = np.deg2rad(b.refracted_angle)
+                cos_a = float(np.cos(ang_r))
+                if abs(cos_a) < 0.05:
+                    continue
+                t_min = recon.us_offset_s + b.ultrasound_offset
+                t_max = t_min + max(1, recon.n_samples - 1) * recon.us_res_s
+                bw_min = max(0.0, 0.5 * b.velocity * t_min * 1000.0 * cos_a)
+                bw_max = max(bw_min + 0.2, 0.5 * b.velocity * t_max * 1000.0 * cos_a)
+                lo = max(bw_min, w_lo)
+                hi = min(bw_max, w_hi)
+                if hi < lo:
+                    continue
+                tan_a = float(np.tan(ang_r))
+                v_pts.extend([v0 + sign * lo * tan_a, v0 + sign * hi * tan_a])
+        if len(v_pts) < 2:
+            return None
+        v_lo, v_hi = min(v_pts), max(v_pts)
+        if v_hi - v_lo < 1.0:
+            mid = 0.5 * (v_lo + v_hi)
+            v_lo, v_hi = mid - 1.5, mid + 1.5
+        return (v_lo, v_hi)
+
+    def _sscan_w_bounds_for_v_band(self, v_lo: float, v_hi: float) -> tuple[float, float] | None:
+        """Compute TrueDepth W (mm) extent of beam samples falling inside Index V [v_lo, v_hi]."""
+        w_pts: list[float] = []
+        for recon in self._reconstructors:
+            if not recon.enabled or not recon.beams:
+                continue
+            for bi in range(len(recon.beams)):
+                vs, ws = self._sample_beam_vw(recon, bi, n_pts=24)
+                mask = (vs >= v_lo) & (vs <= v_hi)
+                if np.any(mask):
+                    w_sel = ws[mask]
+                    w_pts.extend([float(w_sel.min()), float(w_sel.max())])
+        if len(w_pts) < 2:
+            return None
+        w_lo, w_hi = max(0.0, min(w_pts)), max(w_pts)
+        if w_hi - w_lo < 0.5:
+            w_hi = w_lo + 1.0
+        return (w_lo, w_hi)
 
     def _sscan_bounds_for_angle_band(
         self, ang_lo: float, ang_hi: float
@@ -350,19 +472,12 @@ class AnalysisWorkspace(QWidget):
         for recon in self._reconstructors:
             if not recon.enabled or not recon.beams:
                 continue
-            selected = [b for b in recon.beams if ang_lo - 0.5 <= b.refracted_angle <= ang_hi + 0.5]
-            if not selected:
-                continue
-            for b in selected:
-                sign = skew_sign_for_angle(b.skew_angle)
-                v0 = b.v_offset * 1000.0
-                ang_r = np.deg2rad(b.refracted_angle)
-                t_min = recon.us_offset_s + b.ultrasound_offset
-                t_max = t_min + (recon.n_samples - 1) * recon.us_res_s
-                r_min = max(0.0, 0.5 * b.velocity * t_min * 1000.0)
-                r_max = max(r_min + 1.0, 0.5 * b.velocity * t_max * 1000.0)
-                v_pts.extend([v0 + sign * r_min * float(np.sin(ang_r)), v0 + sign * r_max * float(np.sin(ang_r))])
-                w_pts.extend([r_min * float(np.cos(ang_r)), r_max * float(np.cos(ang_r))])
+            for bi, b in enumerate(recon.beams):
+                if not (ang_lo - 0.5 <= b.refracted_angle <= ang_hi + 0.5):
+                    continue
+                vs, ws = self._sample_beam_vw(recon, bi, n_pts=2)
+                v_pts.extend([float(vs[0]), float(vs[-1])])
+                w_pts.extend([float(ws[0]), float(ws[-1])])
         if len(v_pts) < 2 or len(w_pts) < 2:
             return None
         v_lo, v_hi = min(v_pts), max(v_pts)
@@ -375,13 +490,65 @@ class AnalysisWorkspace(QWidget):
             w_hi += 1.0
         return (v_lo, v_hi, w_lo, w_hi)
 
+    def _maybe_sync_beam_to_angle_band(self, ang_lo: float, ang_hi: float) -> bool:
+        """Keep active A-Scan beam inside the visible C-Scan angle band."""
+        if not self._reconstructors or not self._reconstructors[0].beams:
+            return False
+        beams = self._reconstructors[0].beams
+        cur_b = beams[int(np.clip(self._beam_idx, 0, len(beams) - 1))]
+        if ang_lo - 0.5 <= cur_b.refracted_angle <= ang_hi + 0.5:
+            return False
+        in_band = [i for i, b in enumerate(beams) if ang_lo - 0.5 <= b.refracted_angle <= ang_hi + 0.5]
+        if not in_band:
+            return False
+        mid_ang = 0.5 * (ang_lo + ang_hi)
+        best_i = min(in_band, key=lambda idx: abs(beams[idx].refracted_angle - mid_ang))
+        if best_i != self._beam_idx:
+            self._beam_idx = best_i
+            return True
+        return False
+
+    def _maybe_sync_beam_from_sscan_box(
+        self, vx0: float, vx1: float, wy0: float, wy1: float
+    ) -> bool:
+        """Switch active A-Scan beam to the nearest visible beam if S-Scan zoom/pan excludes current beam."""
+        if not self._reconstructors or not self._reconstructors[0].beams:
+            return False
+        recon = self._reconstructors[0]
+        beams = recon.beams
+        cur_idx = int(np.clip(self._beam_idx, 0, len(beams) - 1))
+        vs_c, ws_c = self._sample_beam_vw(recon, cur_idx, n_pts=20)
+        if np.any((vs_c >= vx0) & (vs_c <= vx1) & (ws_c >= wy0) & (ws_c <= wy1)):
+            return False
+        vc, wc = 0.5 * (vx0 + vx1), 0.5 * (wy0 + wy1)
+        best_idx = cur_idx
+        best_dist = float("inf")
+        for bi in range(len(beams)):
+            vs, ws = self._sample_beam_vw(recon, bi, n_pts=20)
+            mask = (vs >= vx0) & (vs <= vx1) & (ws >= wy0) & (ws <= wy1)
+            if np.any(mask):
+                d = float(np.min((vs[mask] - vc) ** 2 + (ws[mask] - wc) ** 2))
+                if d < best_dist:
+                    best_dist = d
+                    best_idx = bi
+        if best_idx != self._beam_idx:
+            self._beam_idx = best_idx
+            return True
+        return False
+
     def _sync_cscan_y_from_sscan_view(self) -> None:
-        """Sync C-Scan Y-range (Beam Angle for Sectorial or Index V for Linear) from current S-Scan box."""
+        """Sync C-Scan Y-range from the actual visible S-Scan viewport box."""
         if self._cscan is None or not self._reconstructors:
             return
-        tr = self._snapshot_sscan_target_range()
-        vx0, vx1 = float(min(tr[0])), float(max(tr[0]))
-        wy0, wy1 = float(min(tr[1])), float(max(tr[1]))
+        vr = self._snapshot_sscan_view_range()
+        self._sync_cscan_y_from_sscan_box(vr[0][0], vr[0][1], vr[1][0], vr[1][1])
+
+    def _sync_cscan_y_from_sscan_box(
+        self, vx0: float, vx1: float, wy0: float, wy1: float
+    ) -> None:
+        """Sync C-Scan Y-range (Beam Angle for Sectorial or Index V for Linear/Corrected) from S-Scan box."""
+        if self._cscan is None or not self._reconstructors:
+            return
 
         if self._cscan.secondary_axis_kind in ("v_mm", "corrected_v_mm"):
             if vx1 - vx0 >= 0.5:
@@ -395,17 +562,8 @@ class AnalysisWorkspace(QWidget):
         for recon in self._reconstructors:
             if not recon.enabled or not recon.beams:
                 continue
-            for b in recon.beams:
-                sign = skew_sign_for_angle(b.skew_angle)
-                v0 = b.v_offset * 1000.0
-                ang_r = np.deg2rad(b.refracted_angle)
-                t_min = recon.us_offset_s + b.ultrasound_offset
-                t_max = t_min + (recon.n_samples - 1) * recon.us_res_s
-                r_min = max(0.0, 0.5 * b.velocity * t_min * 1000.0)
-                r_max = max(r_min + 1.0, 0.5 * b.velocity * t_max * 1000.0)
-                rs = np.linspace(r_min, r_max, 12)
-                vs = v0 + sign * rs * float(np.sin(ang_r))
-                ws = rs * float(np.cos(ang_r))
+            for bi, b in enumerate(recon.beams):
+                vs, ws = self._sample_beam_vw(recon, bi, n_pts=16)
                 if np.any((vs >= vx0) & (vs <= vx1) & (ws >= wy0) & (ws <= wy1)):
                     visible_angles.append(b.refracted_angle)
 
@@ -571,6 +729,7 @@ class AnalysisWorkspace(QWidget):
         self._dual_groups = dual
         self._group = dual[0]
         self._corrected_v_cursor_mm = None
+        self._cursor_depth_mm = None
         ds0 = self._group.primary_ascan_dataset
         if ds0 is None:
             return (8.0, 20.0, 20.0)
@@ -632,6 +791,7 @@ class AnalysisWorkspace(QWidget):
 
         self._dual_groups = []
         self._corrected_v_cursor_mm = None
+        self._cursor_depth_mm = None
         idx = int(np.clip(group_index, 0, len(self._doc.groups) - 1))
         self._group = self._doc.groups[idx]
         ds = self._group.primary_ascan_dataset
@@ -1037,24 +1197,41 @@ class AnalysisWorkspace(QWidget):
             reset_range=reset_range,
         )
 
+        # Compute synchronized TrueDepth W cursor & active beam Index V on S-Scan
+        d_min = float(depth_mm[0]) if depth_mm.size else 0.0
+        d_max = float(depth_mm[-1]) if depth_mm.size > 1 else d_min + 1.0
+        if d_max < d_min:
+            d_min, d_max = d_max, d_min
+        if self._cursor_depth_mm is not None:
+            cursor_w_mm = float(np.clip(self._cursor_depth_mm, d_min, d_max))
+        elif ro.has_data:
+            cursor_w_mm = float(np.clip(ro.da1_mm, d_min, d_max))
+        else:
+            cursor_w_mm = float(np.clip(0.5 * (gate_a_depth[0] + gate_a_depth[1]), d_min, d_max))
+
+        # Project active beam (Index V) at cursor_w_mm for S-Scan & Corrected C-Scan
+        v_cursor_mm = 0.0
+        if self._reconstructors:
+            recon_idx = 0
+            if active_group is not self._group and active_group in self._dual_groups:
+                recon_idx = min(self._dual_groups.index(active_group), len(self._reconstructors) - 1)
+            recon_act = self._reconstructors[recon_idx]
+            if recon_act.beams:
+                b_i = int(np.clip(self._beam_idx, 0, len(recon_act.beams) - 1))
+                b_act = recon_act.beams[b_i]
+                v0_mm = recon_act.beam_exit_v_mm(b_i)
+                sign_act = skew_sign_for_angle(b_act.skew_angle)
+                v_cursor_mm = v0_mm + sign_act * cursor_w_mm * float(np.tan(np.deg2rad(b_act.refracted_angle)))
+        elif beam is not None and ro.has_data:
+            v_cursor_mm = beam.v_offset * 1000.0 + skew_sign_for_angle(beam.skew_angle) * ro.sa1_mm
+
         sec_val = 0.0
         if self._cscan is not None and self._cscan.secondary_coords.size:
             if self._cscan.is_corrected:
                 if self._corrected_v_cursor_mm is not None:
                     sec_val = self._corrected_v_cursor_mm
-                elif beam is not None and ro.has_data:
-                    sec_val = beam.v_offset * 1000.0 + skew_sign_for_angle(beam.skew_angle) * ro.sa1_mm
                 elif beam is not None:
-                    t_mid = max(0.0, ga_start_s + 0.5 * ga_len_s)
-                    sec_val = (
-                        beam.v_offset * 1000.0
-                        + skew_sign_for_angle(beam.skew_angle)
-                        * 0.5
-                        * vel
-                        * t_mid
-                        * 1000.0
-                        * float(np.sin(np.deg2rad(beam.refracted_angle)))
-                    )
+                    sec_val = v_cursor_mm
                 else:
                     sec_val = float(np.mean(self._cscan.secondary_coords))
             elif self._cscan.sec_to_v_idx is not None:
@@ -1075,8 +1252,14 @@ class AnalysisWorkspace(QWidget):
                 sec_val = float(
                     self._cscan.secondary_coords[min(self._v_idx, len(self._cscan.secondary_coords) - 1)]
                 )
+
+        b_scale = self._bscan_to_depth_factor()
         self.cscan_view.set_cursor(scan_mm, sec_val)
         self.bscan_view.set_scan_position_mm(scan_mm)
+        self.bscan_view.set_depth_position_mm(cursor_w_mm / b_scale)
+        self.ascan_view.set_depth_position_mm(cursor_w_mm)
+        if self._reconstructors:
+            self.sscan_view.set_cursor_vw(v_cursor_mm, cursor_w_mm)
 
         proc = active_group.primary_acquisition_process
         self.readout_updated.emit(ro, proc.gain_db if proc else None)
@@ -1100,6 +1283,7 @@ class AnalysisWorkspace(QWidget):
         old_v = self._v_idx
         self._scan_idx = scan_idx
         self._cscan_sec_idx = sec_idx
+        self._cursor_depth_mm = None
         if self._cscan is not None and self._cscan.is_corrected:
             if sec_idx < self._cscan.secondary_coords.size:
                 self._corrected_v_cursor_mm = float(self._cscan.secondary_coords[sec_idx])
@@ -1135,6 +1319,12 @@ class AnalysisWorkspace(QWidget):
         self._corrected_v_cursor_mm = None
         self._refresh_slice_views(reset_range=False)
 
+    def _on_bscan_depth_selected(self, y_val_mm: float) -> None:
+        scale = self._bscan_to_depth_factor()
+        self._cursor_depth_mm = max(0.0, float(y_val_mm) * scale)
+        self._corrected_v_cursor_mm = None
+        self._refresh_slice_views(reset_range=False)
+
     def _on_beam_selected(self, beam_idx: int) -> None:
         if beam_idx != self._beam_idx:
             self._beam_idx = beam_idx
@@ -1142,3 +1332,14 @@ class AnalysisWorkspace(QWidget):
             if not self._merged_bscan:
                 self._refresh_bscan(reset_range=False)
             self._refresh_slice_views(reset_range=False)
+
+    def _on_sscan_point_clicked(self, v_mm: float, w_mm: float) -> None:
+        self._cursor_depth_mm = max(0.0, float(w_mm))
+        if self._cscan is not None and self._cscan.is_corrected:
+            self._corrected_v_cursor_mm = float(v_mm)
+        self._refresh_slice_views(reset_range=False)
+
+    def _on_ascan_depth_selected(self, depth_mm: float) -> None:
+        self._cursor_depth_mm = max(0.0, float(depth_mm))
+        self._corrected_v_cursor_mm = None
+        self._refresh_slice_views(reset_range=False)

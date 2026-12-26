@@ -36,6 +36,7 @@ class SScanView(QWidget):
     """Sectorial/Linear S-Scan fan view with peak-preserving Anisotropic Diffusion & weld bevel overlay."""
 
     beam_clicked = Signal(int)
+    point_clicked = Signal(float, float)  # (index_v_mm, true_depth_w_mm)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -109,6 +110,25 @@ class SScanView(QWidget):
         self._last_nan_bounds: tuple[float, float, float, float] | None = None
         self.plot.addItem(self._nan_mask_item)
 
+        self.v_cursor = pg.InfiniteLine(
+            pos=0.0,
+            angle=90,
+            movable=False,
+            pen=pg.mkPen("#0055BB", width=1.1, style=Qt.PenStyle.DashLine),
+        )
+        self.h_cursor = pg.InfiniteLine(
+            pos=0.0,
+            angle=0,
+            movable=False,
+            pen=pg.mkPen("#0055BB", width=1.1, style=Qt.PenStyle.DashLine),
+        )
+        self.v_cursor.setZValue(12)
+        self.h_cursor.setZValue(12)
+        self.v_cursor.setVisible(False)
+        self.h_cursor.setVisible(False)
+        self.plot.addItem(self.v_cursor)
+        self.plot.addItem(self.h_cursor)
+
         self._apply_canvas_theme(self._palette_name)
         self.plot.plotItem.vb.sigRangeChanged.connect(self._on_view_range_changed)
         self.plot.scene().sigMouseClicked.connect(self._on_mouse_clicked)
@@ -124,10 +144,20 @@ class SScanView(QWidget):
         self.plot.setLabel("bottom", v_lbl)
         if light:
             self.plot.setBackground("#FFFFFF")
+            pen = pg.mkPen("#0055BB", width=1.1, style=Qt.PenStyle.DashLine)
         else:
             self.plot.setBackground("#000000")
+            pen = pg.mkPen("#39D0FF", width=1.1, style=Qt.PenStyle.DashLine)
+        self.v_cursor.setPen(pen)
+        self.h_cursor.setPen(pen)
         self.img_item.setLookupTable(get_lut(palette_name))
         self._update_nan_mask_item()
+
+    def set_cursor_vw(self, v_mm: float, w_mm: float) -> None:
+        self.v_cursor.setValue(float(v_mm))
+        self.h_cursor.setValue(float(w_mm))
+        self.v_cursor.setVisible(True)
+        self.h_cursor.setVisible(True)
 
     def retranslate_ui(self, _lang: str = "") -> None:
         self._apply_canvas_theme(self._palette_name)
@@ -617,3 +647,4 @@ class SScanView(QWidget):
                     best_err = err
                     best_idx = idx
         self.beam_clicked.emit(best_idx)
+        self.point_clicked.emit(v_click, max(0.0, w_click))

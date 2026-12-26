@@ -29,6 +29,7 @@ class BScanView(QWidget):
     """Side-view B-Scan displaying acoustic echoes along the weld length vs TrueDepth."""
 
     scan_index_selected = Signal(int)
+    depth_selected = Signal(float)  # Y-axis value (Sound Path PA mm or TrueDepth W mm)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -102,6 +103,16 @@ class BScanView(QWidget):
         self.scan_cursor.sigPositionChanged.connect(self._on_cursor_dragged)
         self.plot.addItem(self.scan_cursor)
 
+        self.depth_cursor = pg.InfiniteLine(
+            pos=0.0,
+            angle=0,
+            movable=True,
+            pen=pg.mkPen("#0055BB", width=1.1, style=Qt.PenStyle.DashLine),
+            hoverPen=pg.mkPen("#D97706", width=1.8),
+        )
+        self.depth_cursor.sigPositionChanged.connect(self._on_depth_dragged)
+        self.plot.addItem(self.depth_cursor)
+
         self.set_palette(self._palette_name, is_bipolar=False)
         self.plot.plotItem.vb.sigRangeChanged.connect(self._on_view_range_changed)
         self.plot.scene().sigMouseClicked.connect(self._on_mouse_clicked)
@@ -122,9 +133,11 @@ class BScanView(QWidget):
         if light:
             self.plot.setBackground("#FFFFFF")
             self.scan_cursor.setPen(pg.mkPen("#0055BB", width=1.6))
+            self.depth_cursor.setPen(pg.mkPen("#0055BB", width=1.1, style=Qt.PenStyle.DashLine))
         else:
             self.plot.setBackground("#000000")
             self.scan_cursor.setPen(pg.mkPen("#39D0FF", width=1.6))
+            self.depth_cursor.setPen(pg.mkPen("#39D0FF", width=1.1, style=Qt.PenStyle.DashLine))
 
     def retranslate_ui(self, _lang: str = "") -> None:
         self._apply_theme(light=(not self._is_bipolar and is_light_palette(self._palette_name)))
@@ -348,6 +361,12 @@ class BScanView(QWidget):
         self.scan_cursor.setValue(scan_mm)
         self.scan_cursor.blockSignals(False)
 
+    def set_depth_position_mm(self, depth_mm: float) -> None:
+        self.depth_cursor.blockSignals(True)
+        self.depth_cursor.setValue(float(depth_mm))
+        self.depth_cursor.setVisible(True)
+        self.depth_cursor.blockSignals(False)
+
     def _emit_index_for_x(self, x_mm: float) -> None:
         if self._scan_coords_mm.size == 0:
             return
@@ -357,6 +376,9 @@ class BScanView(QWidget):
     def _on_cursor_dragged(self) -> None:
         self._emit_index_for_x(float(self.scan_cursor.value()))
 
+    def _on_depth_dragged(self) -> None:
+        self.depth_selected.emit(float(self.depth_cursor.value()))
+
     def _on_mouse_clicked(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
             return
@@ -364,3 +386,4 @@ class BScanView(QWidget):
             return
         pt = self.plot.plotItem.vb.mapSceneToView(event.scenePos())
         self._emit_index_for_x(float(pt.x()))
+        self.depth_selected.emit(float(pt.y()))
