@@ -7,8 +7,12 @@
 
 **OpenNDE Studio** là phần mềm phân tích dữ liệu kiểm tra không phá hủy (NDT) và **gộp/nối nhiều file dữ liệu quét mối hàn (`.nde`)** cho Windows 10/11 (64-bit), tuân thủ chuẩn mở **NDE Open File Format v4.4.0** với giao diện trực quan lấy cảm hứng từ phong cách phân tích siêu âm công nghiệp hiện đại.
 
-## Tính năng chính (v1.5.0)
+## Tính năng chính (v1.6.0)
 
+- **Bảng màu Evident `.pal` chính hãng & Nạp bảng màu `.pal` tùy chỉnh**:
+  - Tích hợp sẵn 3 bảng màu chuẩn Evident OmniScan XML v2.0: **`EVDNT_Amplitude`** (*mặc định mới, nền trắng*), **`EVDNT_Corrosion`** (*giữ nguyên 256 mức màu 32 dải bậc thang*), và **`EVDNT_ONDT`** (*nền đen truyền thống*), cùng các bảng màu `OmniScan Classic (White BG)`, `OmniScan Dark`, `TOFD Grayscale`, `Ironbow NDT`.
+  - Hỗ trợ nút **`+ .pal`** ngay cạnh ô chọn bảng màu để nhập file `.pal` tùy chỉnh (**Evident OmniScan XML v2.0** hoặc **JASC-PAL text**), nút **`×`** gỡ nhanh bảng màu tùy chỉnh, tự động nhận diện nền trắng/đen theo độ sáng màu chỉ số `0`, và tự lưu cấu hình qua `QSettings`.
+  - Mặt nạ `NaN` ngoài quạt S-Scan tự khớp màu nền khung vẽ cho mọi bảng màu (kể cả khi chỉ số `0` là màu đỏ như `EVDNT_Corrosion`).
 - **Nội suy Bicubic khử răng cưa tự động & giữ mượt khi zoom sâu (`Video Smooth`)**: Thay thế bộ lọc cố định cũ trên **C-Scan, S-Scan và B-Scan** bằng tái lấy mẫu thích ứng theo khung nhìn đang phóng to với **2 mô hình tùy chọn** trong hộp thoại **`Cài đặt` (`Settings`)** và ngay cạnh nút bật/tắt nhanh **`Video Smooth: BẬT / TẮT`** ở thanh `Hiển thị`:
   - **Bicubic Catmull-Rom + Kẹp 4 điểm lân cận `[min, max]` (mặc định)**: bảo toàn chính xác biên độ đỉnh xung khuyết tật tại tâm mẫu và kẹp chặt theo `[min, max]` của 4 điểm lân cận để chặn hoàn toàn viền giả (ringing/halo).
   - **Fast Bicubic B-Spline (Sigg & Hadwiger, GPU Gems 2)**: công thức 4-bilinear fetch cho độ mượt $C^2$ tối đa khi phóng to sâu với trọng số dương hoàn toàn (không vượt biên / zero overshoot).
@@ -21,7 +25,7 @@
 - **Thanh tra thông số chuẩn NDE Open File Format (`v3.0` – `v4.4.0`)**: Đọc trực tiếp `/Properties`, `/Public/Setup` và hỗ trợ toàn diện tệp **`v3.x` (`/Domain/Setup`, `group.paut`, `group.dataset`, `dataEncodings`, `dataSampling`)**, quy đổi sang đơn vị thực hành NDT (`mm`, `°`, `MHz`, `m/s`, `dB`, `%`) kèm tab xem JSON gốc và kiểm định Schema `4.4.0`.
 - **4 Khung nhìn Siêu âm Đồng bộ chuẩn OmniPC (`A-B-C-S`) & Liên kết Zoom 4 chiều**:
   - Bố cục chuẩn OmniPC (**Trên-Trái**: `C-Scan`, **Dưới-Trái**: `B-Scan`, **Trên-Phải**: `S-Scan`, **Dưới-Phải**: `A-Scan` xoay dọc với trục **Y** = Độ sâu `mm` / Thời gian `µs`, trục **X** = Biên độ `%` lên tới `800% FSH`, kèm **nhãn biên độ đỉnh `%` hiển thị trực tiếp cạnh chấm đỏ**).
-  - **Nền trắng chuẩn `OmniScan Classic (White BG)`** đồng bộ cho cả 4 khung `C/B/S/A-Scan`, chuyển mượt sang nền đen (`OmniScan Dark`, `TOFD Grayscale`, `Ironbow NDT`).
+  - **Nền trắng mặc định (`EVDNT_Amplitude`)** đồng bộ cho cả 4 khung `C/B/S/A-Scan`, chuyển mượt sang các bảng màu nền tối (`EVDNT_Corrosion`, `EVDNT_ONDT`, `OmniScan Dark`, `TOFD Grayscale`, `Ironbow NDT`).
   - **Liên kết Zoom 4 chiều (`A-Scan ↔ B-Scan ↔ C-Scan ↔ S-Scan`)** kèm nút `Reset Zoom` trên thanh Ribbon.
   - **S-Scan (Single & Dual-Sided `90° + 270°`)**: Tái tạo quạt tia siêu âm tốc độ cao kèm **lớp phủ biên dạng vát mép mối hàn (`V`/`U`) cho tấm (`Plate`) & ống (`Pipe`)**, đường chân tia phản xạ (`1T`, `2T`), và chế độ xem **đồng thời 2 phía đối xứng (`90° + 270°`)**.
   - **Dải đo dọc bên phải**: Hiển thị `SCAN`, `A%`, `DA1`, `PA1`, `SA1`, `ANGLE`, `DATA STATUS` (`VALID` / `NO DATA` / `SATURATED`).
@@ -53,7 +57,7 @@ pytest -v
 ```powershell
 cd opennde_studio
 pyinstaller --clean --noconfirm build_windows.spec
-# Tạo bộ cài đặt OpenNDE_Studio_Setup_v1.5.0_x64.exe bằng Inno Setup:
+# Tạo bộ cài đặt OpenNDE_Studio_Setup_v1.6.0_x64.exe bằng Inno Setup:
 iscc installer\opennde_studio.iss
 # (Tùy chọn) Ký số Authenticode cục bộ bằng USB Token phần cứng & kiểm tra RFC 3161:
 .\scripts\sign_windows.ps1
