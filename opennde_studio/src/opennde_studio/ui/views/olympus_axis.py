@@ -80,14 +80,15 @@ OLYMPUS_AXIS_STYLES: dict[str, OlympusAxisStyle] = {
     ),
 }
 
-# Shared pixel metrics guaranteeing pixel-exact Scan viewport alignment across C-Scan & B-Scan
-LEFT_AXIS_WIDTH_PX = 66
-RIGHT_AXIS_WIDTH_PX = 54
-BOTTOM_AXIS_HEIGHT_PX = 38
+# Shared compact pixel metrics (color-only ruler bars, no text label row)
+# guaranteeing pixel-exact Scan viewport alignment across C-Scan & B-Scan
+LEFT_AXIS_WIDTH_PX = 38
+RIGHT_AXIS_WIDTH_PX = 34
+BOTTOM_AXIS_HEIGHT_PX = 20
 
 
 class OlympusAxisItem(pg.AxisItem):
-    """PyQtGraph AxisItem painted as an authentic Olympus OmniPC solid colored ruler bar."""
+    """PyQtGraph AxisItem painted as a compact Olympus OmniPC solid colored ruler bar."""
 
     def __init__(
         self,
@@ -98,12 +99,14 @@ class OlympusAxisItem(pg.AxisItem):
         self._olympus_style: OlympusAxisStyle = OLYMPUS_AXIS_STYLES.get(
             role, OLYMPUS_AXIS_STYLES["ut"]
         )
+        self._logical_label: str = ""
         super().__init__(orientation=orientation, **kwargs)
         self.enableAutoSIPrefix(False)
         tick_font = QFont("Segoe UI", 8)
         tick_font.setBold(True)
         self.setTickFont(tick_font)
-        self.setStyle(autoExpandTextSpace=False, tickLength=-6, tickTextOffset=3)
+        self.setStyle(autoExpandTextSpace=False, tickLength=-4, tickTextOffset=2)
+        self.showLabel(False)
         self._apply_olympus_pens()
 
     @property
@@ -114,6 +117,11 @@ class OlympusAxisItem(pg.AxisItem):
     def olympus_style(self) -> OlympusAxisStyle:
         return self._olympus_style
 
+    @property
+    def logical_label(self) -> str:
+        """Semantic axis name stored for tooltips/accessibility while visual text is omitted."""
+        return self._logical_label
+
     def set_olympus_role(self, role: str) -> None:
         style = OLYMPUS_AXIS_STYLES.get(role, OLYMPUS_AXIS_STYLES["ut"])
         self._olympus_style = style
@@ -123,15 +131,18 @@ class OlympusAxisItem(pg.AxisItem):
 
     def _apply_olympus_pens(self) -> None:
         st = self._olympus_style
-        self.setPen(pg.mkPen(st.tick, width=1.1))
+        self.setPen(pg.mkPen(st.tick, width=1.0))
         self.setTextPen(pg.mkPen(st.text))
 
     def setLabel(self, text=None, units=None, unitPrefix=None, **args):  # type: ignore[override]
-        # Force crisp high-contrast label color matching the solid ruler bar
-        args["color"] = self._olympus_style.text
-        args.setdefault("font-size", "9pt")
-        args.setdefault("font-weight", "bold")
-        return super().setLabel(text=text, units=units, unitPrefix=unitPrefix, **args)
+        # Axis meaning is conveyed by the Olympus color bar; omit rendered label text
+        # to maximize the data viewport while retaining tooltip metadata.
+        self._logical_label = str(text) if text else ""
+        if self._logical_label:
+            self.setToolTip(self._logical_label)
+        res = super().setLabel(text=None, units=None, unitPrefix=None, show=False)
+        self.showLabel(False)
+        return res
 
     def paint(self, p, opt, widget) -> None:  # type: ignore[override]
         st = self._olympus_style

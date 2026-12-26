@@ -433,7 +433,8 @@ def test_bilingual_vi_en_live_switching_across_entire_ui() -> None:
         assert win.inspector.tabs.tabText(0) == "NDT Parameters"
         assert win.readout_strip.box_scan._hdr.text() == "SCAN"
         assert "Export Merged .NDE" in win.merge_workspace.btn_export.text()
-        assert "Amplitude" in win.analysis_workspace.ascan_view.plot.getAxis("bottom").labelText
+        assert win.analysis_workspace.ascan_view.plot.getAxis("bottom").labelText == ""
+        assert "Amplitude" in win.analysis_workspace.ascan_view.plot.getAxis("bottom").logical_label
         assert "Frame " in win.statusBar().currentMessage()
 
         dlg_en = AboutDialog(win)
@@ -447,7 +448,8 @@ def test_bilingual_vi_en_live_switching_across_entire_ui() -> None:
         assert get_language() == "vi"
         assert win.ribbon._nav_buttons["display"].text() == "Hiển thị"
         assert "BẬT" in win.ribbon.video_smooth_btn.text()
-        assert "Biên độ" in win.analysis_workspace.ascan_view.plot.getAxis("bottom").labelText
+        assert win.analysis_workspace.ascan_view.plot.getAxis("bottom").labelText == ""
+        assert "Biên độ" in win.analysis_workspace.ascan_view.plot.getAxis("bottom").logical_label
         assert "Khung " in win.statusBar().currentMessage()
     finally:
         set_language("vi")
