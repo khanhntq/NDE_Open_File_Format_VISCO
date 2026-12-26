@@ -86,6 +86,54 @@ LEFT_AXIS_WIDTH_PX = 38
 RIGHT_AXIS_WIDTH_PX = 34
 BOTTOM_AXIS_HEIGHT_PX = 20
 
+# Dark-blue cursor colors (xanh lam đậm) across all 4 views
+CURSOR_COLOR_LIGHT = "#0B3D91"
+CURSOR_COLOR_DARK = "#1E6BFF"
+CURSOR_HOVER_COLOR = "#D97706"
+
+
+def cursor_color(light: bool) -> str:
+    """Return dark-blue cursor pen color adapted for light or dark plot background."""
+    return CURSOR_COLOR_LIGHT if light else CURSOR_COLOR_DARK
+
+
+def make_cursor_badge(
+    role: str,
+    *,
+    anchor: tuple[float, float] = (0.0, 0.5),
+    z_value: float = 25.0,
+) -> pg.TextItem:
+    """Create a compact pill badge matching an Olympus axis color for inline cursor readouts."""
+    st = OLYMPUS_AXIS_STYLES.get(role, OLYMPUS_AXIS_STYLES["ut"])
+    item = pg.TextItem("", color=st.text, anchor=anchor)
+    font = QFont("Segoe UI", 7)
+    font.setBold(True)
+    item.setFont(font)
+    item.fill = pg.mkBrush(st.fill)
+    item.border = pg.mkPen(st.border, width=0.9)
+    item.textItem.document().setDocumentMargin(1.0)
+    item.setZValue(z_value)
+    item.setVisible(False)
+    return item
+
+
+def style_cursor_badge(item: pg.TextItem, role: str) -> None:
+    """Update an existing cursor badge's colors when the axis semantic role changes (e.g. VPA <-> Index)."""
+    st = OLYMPUS_AXIS_STYLES.get(role, OLYMPUS_AXIS_STYLES["ut"])
+    item.setColor(st.text)
+    item.fill = pg.mkBrush(st.fill)
+    item.border = pg.mkPen(st.border, width=0.9)
+    item.update()
+
+
+def format_cursor_value(val: float, role: str) -> str:
+    """Format a compact cursor coordinate readout for display on its badge."""
+    if role == "vpa":
+        return f"{val:.1f}°"
+    if role == "amplitude":
+        return f"{val:.1f}%"
+    return f"{val:.1f}"
+
 
 class OlympusAxisItem(pg.AxisItem):
     """PyQtGraph AxisItem painted as a compact Olympus OmniPC solid colored ruler bar."""

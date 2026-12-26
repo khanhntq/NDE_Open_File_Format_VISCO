@@ -15,9 +15,13 @@ from opennde_studio.dsp.colormaps import DEFAULT_PALETTE_NAME, is_light_palette
 from opennde_studio.i18n import i18n, tr
 from opennde_studio.ui.views.olympus_axis import (
     BOTTOM_AXIS_HEIGHT_PX,
+    CURSOR_HOVER_COLOR,
     LEFT_AXIS_WIDTH_PX,
     RIGHT_AXIS_WIDTH_PX,
     OlympusAxisItem,
+    cursor_color,
+    format_cursor_value,
+    make_cursor_badge,
 )
 
 
@@ -97,18 +101,24 @@ class AScanView(QWidget):
         self.gate_a_line = self.plot.plot(pen=pg.mkPen("#DC2626", width=2.2))
         self.gate_b_line = self.plot.plot(pen=pg.mkPen("#16A34A", width=1.8, style=Qt.PenStyle.DashLine))
 
-        # Synchronized horizontal TrueDepth cursor line
+        # Synchronized horizontal TrueDepth cursor line (dark blue)
         self.depth_cursor = pg.InfiniteLine(
             pos=0.0,
             angle=0,
             movable=True,
-            pen=pg.mkPen("#0055BB", width=1.1, style=Qt.PenStyle.DashLine),
-            hoverPen=pg.mkPen("#D97706", width=1.8),
+            pen=pg.mkPen(cursor_color(True), width=1.2, style=Qt.PenStyle.DashLine),
+            hoverPen=pg.mkPen(CURSOR_HOVER_COLOR, width=1.8),
         )
         self.depth_cursor.setZValue(15)
         self.depth_cursor.setVisible(False)
         self.depth_cursor.sigPositionChanged.connect(self._on_depth_dragged)
         self.plot.addItem(self.depth_cursor)
+
+        self.depth_badge = make_cursor_badge("ut", anchor=(0.0, 0.5), z_value=25.0)
+        self.amp_badge = make_cursor_badge("amplitude", anchor=(1.0, 0.5), z_value=25.0)
+        self.plot.addItem(self.depth_badge)
+        self.plot.addItem(self.amp_badge)
+        self._cursor_amp_pct: float | None = None
 
         # Peak dot & adjacent amplitude text readout
         self.peak_marker = pg.ScatterPlotItem(
@@ -127,6 +137,7 @@ class AScanView(QWidget):
         self.plot.addItem(self.peak_label)
 
         self._apply_theme(self._palette_name)
+        self.plot.plotItem.vb.sigRangeChanged.connect(self._position_cursor_badges)
         self.plot.scene().sigMouseClicked.connect(self._on_mouse_clicked)
         lay.addWidget(self.plot)
 
@@ -141,13 +152,13 @@ class AScanView(QWidget):
         self.plot.setLabel("left", depth_lbl)
         self.plot.setLabel("right", time_lbl)
         self.plot.setLabel("bottom", amp_lbl)
+        self.depth_cursor.setPen(pg.mkPen(cursor_color(light), width=1.2, style=Qt.PenStyle.DashLine))
         if light:
             self.plot.setBackground("#FFFFFF")
             self.curve.setPen(pg.mkPen("#1D4ED8", width=1.4))
             self.gate_a_line.setPen(pg.mkPen("#DC2626", width=2.2))
             self.gate_b_line.setPen(pg.mkPen("#15803D", width=1.8, style=Qt.PenStyle.DashLine))
             self.gate_a_region.setBrush(pg.mkBrush(220, 38, 38, 20))
-            self.depth_cursor.setPen(pg.mkPen("#0055BB", width=1.1, style=Qt.PenStyle.DashLine))
             self.peak_marker.setBrush(pg.mkBrush("#DC2626"))
             self.peak_marker.setPen(pg.mkPen("#FFFFFF", width=1.2))
             self.peak_label.setColor("#B91C1C")
@@ -159,7 +170,6 @@ class AScanView(QWidget):
             self.gate_a_line.setPen(pg.mkPen("#FF4B4B", width=2.2))
             self.gate_b_line.setPen(pg.mkPen("#2ECC71", width=1.8, style=Qt.PenStyle.DashLine))
             self.gate_a_region.setBrush(pg.mkBrush(255, 75, 75, 28))
-            self.depth_cursor.setPen(pg.mkPen("#39D0FF", width=1.1, style=Qt.PenStyle.DashLine))
             self.peak_marker.setBrush(pg.mkBrush("#FF3B3B"))
             self.peak_marker.setPen(pg.mkPen("#FFFFFF", width=1.2))
             self.peak_label.setColor("#FFE033")
@@ -167,11 +177,32 @@ class AScanView(QWidget):
             self.peak_label.border = pg.mkPen("#FF5252", width=1.0)
         self.peak_label.update()
 
-    def set_depth_position_mm(self, depth_mm: float) -> None:
+    def _position_cursor_badges(self, *_args) -> None:
+        if not self.depth_cursor.isVisible():
+            self.depth_badge.setVisible(False)
+            self.amp_badge.setVisible(False)
+            return
+        vr = self.plot.viewRange()
+        x0, x1 = float(min(vr[0])), float(max(vr[0]))
+        y0, y1 = float(min(vr[1])), float(max(vr[1]))
+        wy = float(np.clip(float(self.depth_cursor.value()), y0, y1))
+        self.depth_badge.setText(format_cursor_value(float(self.depth_cursor.value()), "ut"))
+        self.depth_badge.setPos(x0, wy)
+        self.depth_badge.setVisible(True)
+        if self._cursor_amp_pct is not None:
+            self.amp_badge.setText(format_cursor_value(self._cursor_amp_pct, "amplitude"))
+            self.amp_badge.setPos(x1, wy)
+            self.amp_badge.setVisible(True)
+        else:
+            self.amp_badge.setVisible(False)
+
+    def set_depth_position_mm(self, depth_mm: float, amp_pct: float | None = None) -> None:
         self.depth_cursor.blockSignals(True)
         self.depth_cursor.setValue(float(depth_mm))
         self.depth_cursor.setVisible(True)
         self.depth_cursor.blockSignals(False)
+        self._cursor_amp_pct = None if amp_pct is None else float(amp_pct)
+        self._position_cursor_badges()
 
     def _on_depth_dragged(self) -> None:
         self.depth_selected.emit(float(self.depth_cursor.value()))

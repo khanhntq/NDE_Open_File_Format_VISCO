@@ -6,8 +6,9 @@ import time
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QRectF, Qt, QTimer, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QPolygonF
+from PySide6.QtWidgets import QGraphicsPolygonItem, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from opennde_studio.dsp.colormaps import DEFAULT_PALETTE_NAME, get_lut, is_light_palette
 from opennde_studio.dsp.interpolation import (
@@ -29,6 +30,9 @@ from opennde_studio.ui.views.olympus_axis import (
     BOTTOM_AXIS_HEIGHT_PX,
     LEFT_AXIS_WIDTH_PX,
     OlympusAxisItem,
+    cursor_color,
+    format_cursor_value,
+    make_cursor_badge,
 )
 
 
@@ -52,6 +56,8 @@ class SScanView(QWidget):
         self._overlay_items: list[pg.GraphicsObject] = []
         self._fan_items: list[pg.GraphicsObject] = []
         self._ray_items: list[pg.PlotDataItem] = []
+        self._gate_a_items: list[pg.GraphicsObject] = []
+        self._gate_a_curves: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
         self._last_active_beams: list[int] = []
         self._full_bounds: tuple[float, float, float, float] | None = None
         self._show_weld_overlay = True
@@ -114,13 +120,13 @@ class SScanView(QWidget):
             pos=0.0,
             angle=90,
             movable=False,
-            pen=pg.mkPen("#0055BB", width=1.1, style=Qt.PenStyle.DashLine),
+            pen=pg.mkPen(cursor_color(True), width=1.2, style=Qt.PenStyle.DashLine),
         )
         self.h_cursor = pg.InfiniteLine(
             pos=0.0,
             angle=0,
             movable=False,
-            pen=pg.mkPen("#0055BB", width=1.1, style=Qt.PenStyle.DashLine),
+            pen=pg.mkPen(cursor_color(True), width=1.2, style=Qt.PenStyle.DashLine),
         )
         self.v_cursor.setZValue(12)
         self.h_cursor.setZValue(12)
@@ -128,6 +134,11 @@ class SScanView(QWidget):
         self.h_cursor.setVisible(False)
         self.plot.addItem(self.v_cursor)
         self.plot.addItem(self.h_cursor)
+
+        self.v_badge = make_cursor_badge("index", anchor=(0.5, 1.0), z_value=25.0)
+        self.h_badge = make_cursor_badge("ut", anchor=(0.0, 0.5), z_value=25.0)
+        self.plot.addItem(self.v_badge)
+        self.plot.addItem(self.h_badge)
 
         self._apply_canvas_theme(self._palette_name)
         self.plot.plotItem.vb.sigRangeChanged.connect(self._on_view_range_changed)
@@ -142,22 +153,76 @@ class SScanView(QWidget):
         self._bottom_axis.set_olympus_role("index")
         self.plot.setLabel("left", w_lbl)
         self.plot.setLabel("bottom", v_lbl)
-        if light:
-            self.plot.setBackground("#FFFFFF")
-            pen = pg.mkPen("#0055BB", width=1.1, style=Qt.PenStyle.DashLine)
-        else:
-            self.plot.setBackground("#000000")
-            pen = pg.mkPen("#39D0FF", width=1.1, style=Qt.PenStyle.DashLine)
+        self.plot.setBackground("#FFFFFF" if light else "#000000")
+        pen = pg.mkPen(cursor_color(light), width=1.2, style=Qt.PenStyle.DashLine)
         self.v_cursor.setPen(pen)
         self.h_cursor.setPen(pen)
         self.img_item.setLookupTable(get_lut(palette_name))
         self._update_nan_mask_item()
+        self._rebuild_gate_a_items()
+
+    def set_gate_a_curves(
+        self, curves: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]
+    ) -> None:
+        """Render Gate A window(s) as red arcs/polygons on S-Scan: each item is (v_start, w_start, v_end, w_end)."""
+        self._gate_a_curves = list(curves)
+        self._rebuild_gate_a_items()
+
+    def _rebuild_gate_a_items(self) -> None:
+        for item in self._gate_a_items:
+            self.plot.removeItem(item)
+        self._gate_a_items.clear()
+        if not self._gate_a_curves:
+            return
+        light = is_light_palette(self._palette_name)
+        edge_col = "#DC2626" if light else "#FF4B4B"
+        edge_pen = pg.mkPen(edge_col, width=1.8)
+        fill_brush = pg.mkBrush(220, 38, 38, 24) if light else pg.mkBrush(255, 75, 75, 28)
+
+        for v_s, w_s, v_e, w_e in self._gate_a_curves:
+            if v_s.size < 2 or v_e.size < 2:
+                continue
+            pts = [QPointF(float(x), float(y)) for x, y in zip(v_s, w_s)]
+            pts.extend(QPointF(float(x), float(y)) for x, y in zip(v_e[::-1], w_e[::-1]))
+            poly_item = QGraphicsPolygonItem(QPolygonF(pts))
+            poly_item.setBrush(fill_brush)
+            poly_item.setPen(pg.mkPen(None))
+            poly_item.setZValue(4)
+            self.plot.addItem(poly_item)
+            self._gate_a_items.append(poly_item)
+
+            start_line = self.plot.plot(v_s, w_s, pen=edge_pen)
+            end_line = self.plot.plot(v_e, w_e, pen=edge_pen)
+            left_line = self.plot.plot([v_s[0], v_e[0]], [w_s[0], w_e[0]], pen=edge_pen)
+            right_line = self.plot.plot([v_s[-1], v_e[-1]], [w_s[-1], w_e[-1]], pen=edge_pen)
+            for ln in (start_line, end_line, left_line, right_line):
+                ln.setZValue(8)
+                self._gate_a_items.append(ln)
+
+    def _position_cursor_badges(self) -> None:
+        if not self.v_cursor.isVisible():
+            self.v_badge.setVisible(False)
+            self.h_badge.setVisible(False)
+            return
+        vr = self.plot.viewRange()
+        x0, x1 = float(min(vr[0])), float(max(vr[0]))
+        y0, y1 = float(min(vr[1])), float(max(vr[1]))
+        vx = float(self.v_cursor.value())
+        wy = float(self.h_cursor.value())
+        # Anchor Index V pill right above bottom edge; TrueDepth W pill flush at left edge (invertY: y1 is bottom!)
+        self.v_badge.setText(format_cursor_value(vx, "index"))
+        self.v_badge.setPos(float(np.clip(vx, x0, x1)), y1)
+        self.v_badge.setVisible(True)
+        self.h_badge.setText(format_cursor_value(wy, "ut"))
+        self.h_badge.setPos(x0, float(np.clip(wy, y0, y1)))
+        self.h_badge.setVisible(True)
 
     def set_cursor_vw(self, v_mm: float, w_mm: float) -> None:
         self.v_cursor.setValue(float(v_mm))
         self.h_cursor.setValue(float(w_mm))
         self.v_cursor.setVisible(True)
         self.h_cursor.setVisible(True)
+        self._position_cursor_badges()
 
     def retranslate_ui(self, _lang: str = "") -> None:
         self._apply_canvas_theme(self._palette_name)
@@ -594,6 +659,7 @@ class SScanView(QWidget):
             self._updating_image = False
 
     def _on_view_range_changed(self, *_args) -> None:
+        self._position_cursor_badges()
         if not self._video_smooth or self._updating_image or not self._has_renderable_data():
             return
         now = time.monotonic()
